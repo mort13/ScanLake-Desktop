@@ -38,6 +38,8 @@ from scanlake_desktop.capture.source import Monitor, list_monitors
 from scanlake_desktop.crew.controller import CrewController
 from scanlake_desktop.db.database import Database
 from scanlake_desktop.hotkeys import HotkeyService
+from scanlake_desktop.map_controller import MapController
+from scanlake_desktop.services.map_data import MapDataClient
 from scanlake_desktop.services.session_service import SessionService
 from scanlake_desktop.services.staging import draft_values, needs_attention, staged_by_roi
 from scanlake_desktop.settings import Endpoints, Settings, save_settings
@@ -182,6 +184,16 @@ class DesktopApp(QObject):
         self.account.profile_changed.connect(self._apply_account_profile)
         self.account.message.connect(lambda text: self.window.flash(text, 10000))
         self.account_dialog = None
+        self.map_controller = MapController(
+            self.window.map,
+            self.db,
+            MapDataClient(
+                self.endpoints.dashboard,
+                paths.map_textures_dir(),
+                user_agent=f"ScanLakeDesktop/{self.version}",
+            ),
+            self.account.tokens.get,
+        )
 
         self.crew = CrewController(
             self.db,
@@ -503,6 +515,8 @@ class DesktopApp(QObject):
             return
         self._beep("ok")
         self.window.flash("Saved" + (" (edited)" if self.editing else ""))
+        if self.window.map.isVisible():
+            self.map_controller.reload_local()
         self.overlay.flash(f"Saved · {len(self.sessions.captures())} scans this session", "ok")
         self._collect_crops(result.capture_id)
         deposit = scan.get("deposit")
@@ -818,6 +832,7 @@ class DesktopApp(QObject):
         else:
             text = "Log in with Discord"
         self.window.session_bar.account.setText(text)
+        self.map_controller.set_analyst(me is not None and me.is_analyst)
         if not self.settings.user_name:
             self.crew.set_profile()  # the others see the Discord name then
 

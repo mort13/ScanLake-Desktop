@@ -16,6 +16,11 @@ frame, and votes over several frames before you stage a scan.
 - **Overview tab**: the session's clusters as cards. Click one to fly back to it: a ring over the
   game shows a dot that sits in the middle when you face the cluster (how the game's camera
   angles work is built in: no calibration needed).
+- **Map tab**: clusters with a position on a planet or moon, one dot per cluster on a
+  latitude/longitude map (wheel zooms, drag pans). Everyone sees their own scans. Analysts (a
+  role the admins give in the Dashboard) also get the planet textures and everyone's uploaded
+  scans, both from the Dashboard with the Discord login; the textures are kept in the data
+  folder and deleted when the role goes.
 - **Shared sessions**: Share → Invite copies a link, the others paste it under Share → Join….
   Everyone in the session sees each other's clusters, can mark them done or need help, and sees
   who is on the way where (Crew tab). Each member still uploads their own scans.
@@ -67,6 +72,7 @@ FOLDER` to read saved frames instead of the screen).
 | Format | `{gateway}/api/format` | `SCANLAKE_FORMAT_URL` |
 | FrontDesk (session pings to the landing page) | `https://scanlake.rocks` | `SCANLAKE_FRONTDESK_URL` (empty: off) |
 | Crew (shared sessions) | `https://crew.scanlake.rocks` | `SCANLAKE_CREW_URL` (empty: off) |
+| Dashboard (Map tab: everyone's positions, textures) | `https://dashboard.scanlake.rocks` | `SCANLAKE_DASHBOARD_URL` |
 
 ## The upload format
 

@@ -1,0 +1,183 @@
+"""Scan positions on planets and moons as latitude/longitude, for the Map tab.
+
+A position in a planet's or moon's zone is in metres from the body's centre, in a frame that
+turns with the body (a hovering ship's positions stay within metres). Latitude and longitude
+follow VerseGuide's converter (checked 2026-12-04 on Bloom: +X = 0°/0°, +Y = 0°/90°E,
++Z = north pole), which is also how their equirectangular textures are laid out (north up,
+longitude −180° at the left edge, 0° in the middle).
+
+The same rules as the Dashboard's Map tab (src/lib/planetMap.js there): keep them in step.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import statistics
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+# Body id (the game's object container name) -> name, in system order
+BODIES: dict[str, str] = {
+    "stanton1": "Hurston", "stanton1a": "Arial", "stanton1b": "Aberdeen", "stanton1c": "Magda",
+    "stanton1d": "Ita",
+    "stanton2": "Crusader", "stanton2a": "Cellin", "stanton2b": "Daymar", "stanton2c": "Yela",
+    "stanton3": "ArcCorp", "stanton3a": "Lyria", "stanton3b": "Wala",
+    "stanton4": "microTech", "stanton4a": "Calliope", "stanton4b": "Clio", "stanton4c": "Euterpe",
+    "pyro1": "Pyro I", "pyro2": "Monox", "pyro3": "Bloom", "pyro4": "Pyro IV", "pyro5": "Pyro V",
+    "pyro5a": "Ignis", "pyro5b": "Vatra", "pyro5c": "Adir", "pyro5d": "Fairo", "pyro5e": "Fuego",
+    "pyro5f": "Vuur",
+    "pyro6": "Terminus",
+    "nyx1": "Nyx I",
+}  # fmt: skip
+
+# Zone names as read from the debug text, lower-cased with '?' (unreadable) as '_'. Pyro zones
+# are the container names ("pyro5e"); Stanton's are "OOC_Stanton_4a_Calliope", misread as
+# Stabton/Stapton/Stagton or with 00C.
+_ZONE_PATTERNS = (
+    (re.compile(r"^pyro(\d[a-f]?)$"), "pyro"),
+    (re.compile(r"^[o0]{2}c_sta.ton_(\d[a-d]?)(?:_|$)"), "stanton"),
+    (re.compile(r"^(?:[o0]{2}c_)?nyx_?(\d)(?:_|$)"), "nyx"),
+)
+
+# A cluster further than this share off its body's median radius is dropped (misread digits)
+RADIUS_TOLERANCE = 0.1
+
+
+def body_of(zone: str | None) -> str | None:
+    """Body id of a planet or moon zone, else None (asteroid fields, stations, system, ship)."""
+    if not isinstance(zone, str):
+        return None
+    z = zone.strip().lower().replace("?", "_")
+    for pattern, prefix in _ZONE_PATTERNS:
+        m = pattern.match(z)
+        if m:
+            body = prefix + m.group(1)
+            return body if body in BODIES else None
+    return None
+
+
+def lat_lon(x: float, y: float, z: float) -> tuple[float, float, float] | None:
+    """Body-centred x/y/z (any unit) -> (latitude°, longitude°, radius in that unit)."""
+    r = math.sqrt(x * x + y * y + z * z)
+    if not r > 0:
+        return None
+    return math.degrees(math.asin(z / r)), math.degrees(math.atan2(y, x)), r
+
+
+@dataclass(frozen=True)
+class ScanPosition:
+    """One scan with a position in some zone (only planet and moon zones end up on the map)."""
+
+    capture_id: str
+    cluster_key: str  # the cluster, or the capture itself when it has none
+    zone: str
+    x: float  # metres from the zone's origin
+    y: float
+    z: float
+    deposit: str | None = None
+    gravity_well: str = ""
+    region: str = ""
+    own: bool = False  # taken on this PC
+
+
+@dataclass(frozen=True)
+class MapPoint:
+    """One cluster on a body: the mean position of its scans."""
+
+    body: str
+    cluster_key: str
+    lat: float
+    lon: float
+    r: float  # metres
+    rocks: int
+    deposit: str | None
+    gravity_well: str
+    region: str
+    own: bool  # at least one of its scans was taken on this PC
+
+
+@dataclass
+class _Sum:
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    rocks: int = 0
+    deposits: Counter[str] = field(default_factory=Counter)
+    gravity_well: str = ""
+    region: str = ""
+    own: bool = False
+
+
+def cluster_points(
+    rows: Iterable[ScanPosition], tolerance: float = RADIUS_TOLERANCE
+) -> dict[str, list[MapPoint]]:
+    """Scan positions -> one point per cluster and body, by body id.
+
+    A cluster's position is the mean of its scans'; its deposit is the most common one (ties:
+    alphabetical). Rows outside planet and moon zones are ignored.
+    """
+    sums: dict[tuple[str, str], _Sum] = {}
+    for row in rows:
+        body = body_of(row.zone)
+        if body is None or not all(math.isfinite(v) for v in (row.x, row.y, row.z)):
+            continue
+        s = sums.get((body, row.cluster_key))
+        if s is None:
+            s = sums[(body, row.cluster_key)] = _Sum(
+                gravity_well=row.gravity_well, region=row.region
+            )
+        s.x += row.x
+        s.y += row.y
+        s.z += row.z
+        s.rocks += 1
+        s.own = s.own or row.own
+        if row.deposit:
+            s.deposits[row.deposit] += 1
+
+    by_body: dict[str, list[MapPoint]] = {}
+    for (body, key), s in sums.items():
+        ll = lat_lon(s.x / s.rocks, s.y / s.rocks, s.z / s.rocks)
+        if ll is None:
+            continue
+        deposit = min(s.deposits.items(), key=lambda kv: (-kv[1], kv[0]))[0] if s.deposits else None
+        by_body.setdefault(body, []).append(
+            MapPoint(
+                body, key, ll[0], ll[1], ll[2], s.rocks, deposit, s.gravity_well, s.region, s.own
+            )
+        )
+    for body, points in by_body.items():
+        r0 = statistics.median(p.r for p in points)
+        by_body[body] = [p for p in points if abs(p.r - r0) <= tolerance * r0]
+    return by_body
+
+
+def merge_scans(
+    local: Iterable[ScanPosition], uploaded: Iterable[ScanPosition]
+) -> list[ScanPosition]:
+    """This PC's scans plus the uploaded ones it does not have (same capture id = same scan).
+
+    A capture can have several zone rows (one per Zone line); a scan is the capture, so the
+    local copy wins as a whole.
+    """
+    rows = list(local)
+    have = {r.capture_id for r in rows}
+    rows.extend(r for r in uploaded if r.capture_id not in have)
+    return rows
+
+
+def body_choices(by_body: dict[str, list[MapPoint]]) -> list[tuple[str, str, int]]:
+    """(id, name, clusters) of every body: those with points first (most first), then the rest
+    in system order."""
+    with_points = sorted(
+        ((b, BODIES[b], len(p)) for b, p in by_body.items() if p and b in BODIES),
+        key=lambda c: (-c[2], c[1]),
+    )
+    have = {c[0] for c in with_points}
+    return with_points + [(b, name, 0) for b, name in BODIES.items() if b not in have]
+
+
+def marker_size(rocks: int) -> float:
+    """Marker diameter in px for a cluster of `rocks` scans."""
+    return min(28.0, 7.0 + 3.0 * math.sqrt(max(1, rocks)))

@@ -103,6 +103,11 @@ def snapshots_dir() -> Path:
     return path
 
 
+def map_textures_dir() -> Path:
+    """Planet textures of the Map tab (VerseGuide's, for Analysts), downloaded once."""
+    return data_dir() / "maps"
+
+
 def nav_calibration_dir() -> Path:
     """Raw samples of every compass calibration flight (CSV), kept to analyse a failed fit."""
     path = data_dir() / "nav-calibration"

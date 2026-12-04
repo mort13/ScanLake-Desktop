@@ -53,6 +53,9 @@ class Me:
     user_ids: tuple[str, ...]
     user_name: str
     org: str
+    role: str = "member"  # 'member' or 'analyst'
+    # Analysts (and admins) may load everyone's uploaded ship positions and the planet textures
+    is_analyst: bool = False
 
     @property
     def display_name(self) -> str:
@@ -71,6 +74,8 @@ class Me:
             user_ids=tuple(data.get("userIds") or ()),
             user_name=str(profile.get("userName") or ""),
             org=str(profile.get("org") or ""),
+            role=str(data.get("role") or "member"),
+            is_analyst=data.get("isAnalyst") is True,
         )
 
 

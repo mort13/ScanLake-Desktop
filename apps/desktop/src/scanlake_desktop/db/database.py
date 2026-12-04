@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scanlake_core.domain.capture import Capture, FieldValue, utc_timestamp
+from scanlake_core.domain.planet_map import ScanPosition
 from scanlake_core.domain.position import Position, ZonePosition
 from scanlake_core.schema_map import COMPOSITIONS, SCANS
 
@@ -344,6 +345,39 @@ class Database:
             (cluster_id, exclude_capture, SCANS),
         ).fetchone()
         return row["value"] if row else None
+
+    def map_scans(self) -> list[ScanPosition]:
+        """Every scan of this PC that has a position, one row per Zone line, for the Map tab.
+
+        The location (gravity well, region) is the session's; the deposit the scan's own.
+        """
+        rows = self._db.execute(
+            """SELECT p.capture_id, c.cluster_id, p.zone, p.pos_x, p.pos_y, p.pos_z,
+                      s.gravity_well, s.region, v.value AS deposit
+               FROM capture_positions p
+               JOIN captures c USING (capture_id)
+               JOIN sessions s ON s.session_id = c.session_id
+               LEFT JOIN capture_values v ON v.capture_id = p.capture_id AND v.kind = ?
+                    AND v.row_index = -1 AND v.column_name = 'deposit'
+               WHERE c.deleted = 0
+               ORDER BY c.timestamp, p.zone_index""",
+            (SCANS,),
+        ).fetchall()
+        return [
+            ScanPosition(
+                capture_id=r["capture_id"],
+                cluster_key=r["cluster_id"] or r["capture_id"],
+                zone=r["zone"],
+                x=r["pos_x"],
+                y=r["pos_y"],
+                z=r["pos_z"],
+                deposit=r["deposit"] or None,
+                gravity_well=r["gravity_well"],
+                region=r["region"],
+                own=True,
+            )
+            for r in rows
+        ]
 
     # -- captures -----------------------------------------------------------
 

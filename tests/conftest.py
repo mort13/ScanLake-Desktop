@@ -25,7 +25,7 @@ def offline_services(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     """Only `network` tests reach production: an app under test uploads closed sessions."""
     if request.node.get_closest_marker("network"):
         return
-    for name in ("STORE", "AUTH", "GATEWAY"):
+    for name in ("STORE", "AUTH", "GATEWAY", "DASHBOARD"):
         monkeypatch.setenv(f"SCANLAKE_{name}_URL", f"https://{name.lower()}.invalid")
     monkeypatch.setenv("SCANLAKE_CREW_URL", "")  # no shared sessions
 

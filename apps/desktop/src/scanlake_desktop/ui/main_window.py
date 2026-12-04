@@ -1,6 +1,6 @@
 """The main window: session bar; a Capture tab (live readings, review form, saved scans) and an
 Overview tab (the session's clusters and navigation), a Crew tab (the shared session's
-members); status bar."""
+members), a Map tab (clusters on planets and moons); status bar."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from scanlake_desktop.ui.crew_panel import CrewPanel
 from scanlake_desktop.ui.live_panel import LivePanel
+from scanlake_desktop.ui.map_panel import MapPanel
 from scanlake_desktop.ui.overview_panel import OverviewPanel
 from scanlake_desktop.ui.review_form import ReviewForm
 from scanlake_desktop.ui.scans_table import ScansTable
@@ -79,6 +80,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.overview, "Overview")
         self.crew = CrewPanel([label for _, label in ships])
         self.tabs.addTab(self.crew, "Crew")
+        self.map = MapPanel()
+        self.tabs.addTab(self.map, "Map")
 
         central = QWidget()
         box = QVBoxLayout(central)

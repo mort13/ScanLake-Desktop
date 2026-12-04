@@ -129,6 +129,8 @@ class Endpoints:
     format: str
     frontdesk: str
     crew: str = ""
+    # The Dashboard's proxy: everyone's ship positions and the planet textures (Analysts only)
+    dashboard: str = ""
 
     @classmethod
     def from_env(cls) -> Endpoints:
@@ -141,4 +143,7 @@ class Endpoints:
             format=os.environ.get("SCANLAKE_FORMAT_URL", gateway.rstrip("/") + "/api/format"),
             frontdesk=frontdesk.rstrip("/"),
             crew=os.environ.get("SCANLAKE_CREW_URL", "https://crew.scanlake.rocks").rstrip("/"),
+            dashboard=os.environ.get(
+                "SCANLAKE_DASHBOARD_URL", "https://dashboard.scanlake.rocks"
+            ).rstrip("/"),
         )
