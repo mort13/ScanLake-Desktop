@@ -352,8 +352,8 @@ class Database:
         The location (gravity well, region) is the session's; the deposit the scan's own.
         """
         rows = self._db.execute(
-            """SELECT p.capture_id, c.cluster_id, p.zone, p.pos_x, p.pos_y, p.pos_z,
-                      s.gravity_well, s.region, v.value AS deposit
+            """SELECT p.capture_id, c.cluster_id, p.zone_index, p.zone, p.pos_x, p.pos_y,
+                      p.pos_z, c.timestamp, s.gravity_well, s.region, v.value AS deposit
                FROM capture_positions p
                JOIN captures c USING (capture_id)
                JOIN sessions s ON s.session_id = c.session_id
@@ -375,6 +375,8 @@ class Database:
                 gravity_well=r["gravity_well"],
                 region=r["region"],
                 own=True,
+                zone_index=r["zone_index"],
+                timestamp=r["timestamp"],
             )
             for r in rows
         ]

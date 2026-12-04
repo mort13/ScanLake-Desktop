@@ -1,5 +1,6 @@
-"""Feeds the Map tab: this PC's scans from SQLite, and for Analysts everyone's uploads and the
-planet textures from the Dashboard (services/map_data.py), each fetched off the GUI thread."""
+"""Feeds the Map tab: this PC's scans from SQLite, and for Analysts (admins included)
+everyone's uploads, pulled when they log in and on Refresh, and the planet textures from the
+Dashboard (services/map_data.py), each fetched off the GUI thread."""
 
 from __future__ import annotations
 
@@ -45,13 +46,16 @@ class MapController(QObject):
         panel.texture_wanted.connect(self._texture)
 
     def set_analyst(self, analyst: bool) -> None:
-        """The login changed. Losing the role drops everyone's scans and the kept textures."""
+        """The login changed. An Analyst (or admin) gets everyone's scans pulled at once, for
+        the map and the old-scan list; losing the role drops them and the kept textures."""
         if analyst == self.analyst:
             return
         was = self.analyst
         self.analyst = analyst
         self.panel.set_notice(None)
         self.panel.set_access(analyst)
+        if analyst:
+            self.panel.show_everyone(True)  # -> _everyone(True) -> the download
         if was and not analyst:
             try:
                 self.client.forget_textures()

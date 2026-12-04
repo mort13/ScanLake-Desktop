@@ -80,6 +80,9 @@ class ScanPosition:
     gravity_well: str = ""
     region: str = ""
     own: bool = False  # taken on this PC
+    zone_index: int = 0  # the Zone line's place in the debug text, innermost first
+    timestamp: str = ""  # ISO 8601 UTC, when the scan was taken
+    who: str = ""  # the uploader's ScanLake name; "" for a scan of this PC
 
 
 @dataclass(frozen=True)

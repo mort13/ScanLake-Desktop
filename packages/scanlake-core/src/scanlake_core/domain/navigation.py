@@ -30,7 +30,7 @@ from functools import cache
 import numpy as np
 
 from scanlake_core.domain.capture import Capture
-from scanlake_core.domain.position import Position, ZonePosition, is_system_zone
+from scanlake_core.domain.position import Position, ZonePosition, is_system_zone, zone_key
 
 Vec = tuple[float, float, float]
 
@@ -145,9 +145,18 @@ class NavFrame:
         return math.dist(self.live, self.target)
 
 
+def _centre(target: ClusterSummary, zone: str) -> Vec | None:
+    """The cluster's centre in a zone; a zone read with a known misread still matches."""
+    found = target.centres.get(zone)
+    if found is not None:
+        return found
+    key = zone_key(zone)
+    return next((c for name, c in target.centres.items() if zone_key(name) == key), None)
+
+
 def _shared(zones: Iterable[ZonePosition], target: ClusterSummary) -> NavFrame | None:
     for zone in zones:
-        centre = target.centres.get(zone.zone)
+        centre = _centre(target, zone.zone)
         if centre is not None:
             approximate = is_system_zone(zone.zone) and not is_system_zone(target.local_zone)
             return NavFrame(zone.zone, (zone.x, zone.y, zone.z), centre, approximate)

@@ -1,27 +1,35 @@
-"""The Map tab: scan clusters on planets and moons, on VerseGuide's planet textures.
+"""The Map tab: scan clusters on planets and moons, on VerseGuide's planet textures, and you.
 
-Everyone sees the scans of this PC. Analysts (a role the admins give in the Dashboard) can
-switch to everyone's uploads, and see the planet textures; for anyone else the map is a plain
-latitude/longitude grid. One dot per cluster at the mean ship position, coloured by deposit and
-sized by its rocks; in the everyone view a ring marks the clusters scanned on this PC.
+Everyone sees the scans of this PC and their own live position: a diamond on the planet or
+moon they are on (the map follows them there), else a line saying where they are. Analysts (a
+role the admins give in the Dashboard; admins are Analysts too) also get everyone's uploads,
+loaded when they log in, the planet textures, and the list of old scans: pick one (or click its
+dot) and Navigate, and the Overview's navigation and the in-game compass steer to it.
 
-The panel only shows: `MapController` (map_controller.py) loads the scans and the textures.
+One dot per cluster at the mean ship position, coloured by deposit and sized by its rocks; in
+the everyone view a ring marks the clusters scanned on this PC.
+
+The panel only shows: `MapController` (map_controller.py) loads the scans and the textures,
+and the app feeds the live position and the navigation.
 """
 
 from __future__ import annotations
 
 import html
+import time
 from collections import Counter
 from collections.abc import Sequence
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
     QMouseEvent,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
+    QPolygonF,
     QResizeEvent,
     QShowEvent,
     QTransform,
@@ -32,28 +40,46 @@ from PySide6.QtWidgets import (
     QComboBox,
     QGraphicsEllipseItem,
     QGraphicsItem,
+    QGraphicsPathItem,
     QGraphicsPixmapItem,
+    QGraphicsPolygonItem,
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
+from scanlake_core.domain.navigation import NavFix
 from scanlake_core.domain.planet_map import (
     BODIES,
     MapPoint,
     ScanPosition,
     body_choices,
+    body_of,
     cluster_points,
+    lat_lon,
     marker_size,
     merge_scans,
 )
+from scanlake_core.domain.position import Position, is_system_zone
+from scanlake_core.domain.scan_targets import ScanTarget, matches, scan_targets
 from scanlake_desktop.ui import style
 from scanlake_desktop.ui.flow_layout import FlowArea
+from scanlake_desktop.ui.overview_panel import (
+    STALE_S,
+    TURN_ON,
+    format_distance,
+    format_eta,
+    format_speed,
+)
 
 # The Dashboard's categorical chart colours (src/lib/chartTheme.js there), in the same order
 DEPOSIT_COLORS = ("#c68206", "#407bc5", "#34893c", "#d56a8f", "#7b50b9", "#08a2af")
@@ -62,6 +88,10 @@ SCALE = 10.0  # scene units per degree: the map is 3600 × 1800
 GRID_STEP = 30  # degrees between grid lines
 MAX_ZOOM = 40.0  # times the whole-map view
 CREDIT = "Planet texture: VerseGuide (rendered with PlanetFab)."
+CLICK_SLOP = 4  # px a press may move and still count as a click on a dot (not a drag)
+PICKER_WIDTH = 280  # px: the old-scan list's entries fit on two lines
+
+LatLon = tuple[float, float]
 
 
 def scene_pos(lat: float, lon: float) -> tuple[float, float]:
@@ -89,6 +119,42 @@ def point_tooltip(p: MapPoint) -> str:
     return "<br>".join(lines)
 
 
+def route_path(start: tuple[float, float], end: tuple[float, float]) -> QPainterPath:
+    """A line from `start` to `end` (scene points) the short way round: when that crosses the
+    ±180° edge, it leaves the map there and comes back in on the other side."""
+    (x0, y0), (x1, y1) = start, end
+    width = 360 * SCALE
+    path = QPainterPath(QPointF(x0, y0))
+    shift = -width if x1 - x0 > width / 2 else width if x0 - x1 > width / 2 else 0.0
+    if not shift:
+        path.lineTo(x1, y1)
+        return path
+    far = x1 + shift  # where the end lies past the edge
+    edge = 0.0 if far < 0 else width
+    y = y0 + (edge - x0) / (far - x0) * (y1 - y0)
+    path.lineTo(edge, y)
+    path.moveTo(width - edge, y)
+    path.lineTo(x1, y1)
+    return path
+
+
+def where_text(position: Position) -> tuple[str, LatLon | None, str | None]:
+    """Where the live position is: (text, lat/lon on a planet or moon, its body id)."""
+    frames = position.frames
+    if not frames:
+        return "only your ship's own frame was read", None, None
+    local = frames[0]
+    body = body_of(local.zone)
+    if body is not None:
+        found = lat_lon(local.x, local.y, local.z)
+        if found is not None:
+            lat, lon, _ = found
+            return f"{BODIES[body]} · {lat:.2f}°, {lon:.2f}°", (lat, lon), body
+    if is_system_zone(local.zone):
+        return "in open space, not near a planet or moon", None, None
+    return f"in {local.zone} (not a planet or moon)", None, None
+
+
 def _set_role(label: QLabel, role: str) -> None:
     """The theme's label look (`hint`, `issues`, or none), applied at once."""
     if label.property("role") == role:
@@ -98,12 +164,19 @@ def _set_role(label: QLabel, role: str) -> None:
     label.style().polish(label)
 
 
+def _rocks(n: int) -> str:
+    return f"{n} rock" + ("" if n == 1 else "s")
+
+
 class MapView(QGraphicsView):
     """The map: a texture (or a dark field) with a 30° grid and one dot per cluster.
 
     Wheel zooms around the mouse, dragging pans, a double click shows the whole map again.
-    Dots and labels keep their size in pixels at any zoom.
+    Dots and labels keep their size in pixels at any zoom. On top: you (a diamond), the
+    navigation target (a ring, with a dashed line from you) and the cluster picked in the list.
     """
+
+    dot_clicked = Signal(str)  # cluster key
 
     def __init__(self) -> None:
         super().__init__()
@@ -117,8 +190,13 @@ class MapView(QGraphicsView):
         self.setFrameShape(QGraphicsView.Shape.NoFrame)
         self.setMinimumHeight(240)
         self._zoomed = False
+        self._press: QPoint | None = None
         self.texture_item: QGraphicsPixmapItem | None = None
         self.dots: list[QGraphicsEllipseItem] = []
+        self.me_item: QGraphicsPolygonItem | None = None
+        self.target_item: QGraphicsEllipseItem | None = None
+        self.selected_item: QGraphicsEllipseItem | None = None
+        self.route_item: QGraphicsPathItem | None = None
         self._build_base()
 
     def _build_base(self) -> None:
@@ -199,7 +277,59 @@ class MapView(QGraphicsView):
             self.scene().addItem(dot)
             self.dots.append(dot)
 
-    # -- zoom and pan ---------------------------------------------------------------------
+    # -- you, the target, the picked cluster ------------------------------------------------
+
+    def set_markers(
+        self, me: LatLon | None, target: LatLon | None, selected: LatLon | None
+    ) -> None:
+        """Places the three markers on this body's map (None: not on it)."""
+        for item in (self.me_item, self.target_item, self.selected_item, self.route_item):
+            if item is not None:
+                self.scene().removeItem(item)
+        self.me_item = self.target_item = self.selected_item = self.route_item = None
+
+        if selected is not None and selected != target:
+            pen = QPen(QColor(style.CYAN), 2.0, Qt.PenStyle.DashLine)
+            self.selected_item = self._ring(selected, 26, pen, 4.5, "Picked in the list")
+        if target is not None:
+            pen = QPen(QColor(style.AMBER_HI), 3.0)
+            self.target_item = self._ring(target, 30, pen, 5, "Navigation target")
+        if me is not None:
+            s = 9.0
+            diamond = QPolygonF([QPointF(0, -s), QPointF(s, 0), QPointF(0, s), QPointF(-s, 0)])
+            item = QGraphicsPolygonItem(diamond)
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            item.setBrush(QColor(style.CYAN))
+            item.setPen(QPen(QColor(style.BG), 2.0))
+            item.setPos(*scene_pos(*me))
+            item.setZValue(6)
+            item.setToolTip("You")
+            self.scene().addItem(item)
+            self.me_item = item
+        if me is not None and target is not None:
+            pen = QPen(QColor(style.CYAN), 1.5, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            path = route_path(scene_pos(*me), scene_pos(*target))
+            self.route_item = self.scene().addPath(path, pen)
+            self.route_item.setZValue(4)
+
+    def _ring(self, at: LatLon, size: float, pen: QPen, z: float, tip: str) -> QGraphicsEllipseItem:
+        ring = QGraphicsEllipseItem(-size / 2, -size / 2, size, size)
+        ring.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+        ring.setPen(pen)
+        ring.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+        ring.setPos(*scene_pos(*at))
+        ring.setZValue(z)
+        ring.setToolTip(tip)
+        self.scene().addItem(ring)
+        return ring
+
+    def show_point(self, at: LatLon) -> None:
+        """Brings a point into view when zoomed in (the whole map shows it anyway)."""
+        if self._zoomed:
+            self.centerOn(*scene_pos(*at))
+
+    # -- zoom, pan, click ---------------------------------------------------------------------
 
     def fit(self) -> None:
         self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
@@ -223,6 +353,27 @@ class MapView(QGraphicsView):
         self.scale(target / current, target / current)
         self._zoomed = True
 
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        self._press = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        super().mouseReleaseEvent(event)
+        press, self._press = self._press, None
+        at = event.position().toPoint()
+        if press is None or (at - press).manhattanLength() > CLICK_SLOP:
+            return  # a drag (pan), not a click
+        key = self.dot_at(at)
+        if key is not None:
+            self.dot_clicked.emit(key)
+
+    def dot_at(self, at: QPoint) -> str | None:
+        """The cluster key of the topmost dot under a viewport point."""
+        for item in self.items(at):
+            if item in self.dots:
+                return str(item.data(0))
+        return None
+
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         self.fit()
 
@@ -237,11 +388,123 @@ class MapView(QGraphicsView):
             self.fit()
 
 
+class ScanPicker(QWidget):
+    """The old scans an Analyst can navigate to: a filter, the list, and Navigate."""
+
+    selected = Signal(str)  # target key
+    navigate = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.title = QLabel("Old scans")
+        self.title.setProperty("role", "heading")
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter: deposit, place, name, date")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._fill)
+        self.list = QListWidget()
+        self.list.setWordWrap(True)
+        self.list.setSpacing(3)  # the two-line entries apart
+        self.list.currentItemChanged.connect(self._current_changed)
+        self.list.itemDoubleClicked.connect(lambda item: self.navigate.emit(self._key(item)))
+        self.go = QPushButton("Navigate")
+        self.go.setToolTip(
+            "Steer to the picked cluster: the Overview's navigation and the in-game compass"
+        )
+        self.go.setEnabled(False)
+        self.go.clicked.connect(self._go)
+        self.count = QLabel()
+        self.count.setProperty("role", "hint")
+        self.count.setWordWrap(True)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.addWidget(self.title)
+        box.addWidget(self.search)
+        box.addWidget(self.list, 1)
+        box.addWidget(self.count)
+        box.addWidget(self.go)
+        self.targets: list[ScanTarget] = []
+        self.key: str | None = None
+        self.setMinimumWidth(PICKER_WIDTH)
+
+    def set_targets(self, targets: list[ScanTarget]) -> None:
+        self.targets = targets
+        self._fill()
+
+    def select(self, key: str | None) -> None:
+        """Picks a target without telling anyone (it was picked on the map)."""
+        self.key = key
+        self.list.blockSignals(True)
+        current = self._set_current(self._item(key))
+        self.list.blockSignals(False)
+        if current is not None:
+            self.list.scrollToItem(current)
+        self.go.setEnabled(current is not None)
+
+    def _set_current(self, item: QListWidgetItem | None) -> QListWidgetItem | None:
+        if item is None:
+            self.list.setCurrentRow(-1)
+        else:
+            self.list.setCurrentItem(item)
+        return item
+
+    def _fill(self) -> None:
+        query = self.search.text()
+        shown = [t for t in self.targets if matches(t, query)]
+        self.list.blockSignals(True)
+        self.list.clear()
+        for t in shown:
+            deposit = t.summary.deposit or UNKNOWN_DEPOSIT
+            who = t.who or "this PC"
+            item = QListWidgetItem(
+                f"{deposit} · {_rocks(t.summary.rocks)}\n{t.place} · {t.date or '—'} · {who}"
+            )
+            item.setData(Qt.ItemDataRole.UserRole, t.key)
+            spot = f"{t.lat:.2f}°, {t.lon:.2f}°" if t.lat is not None and t.lon is not None else ""
+            item.setToolTip("\n".join(x for x in (t.summary.local_zone, spot) if x))
+            self.list.addItem(item)
+        current = self._set_current(self._item(self.key))
+        self.list.blockSignals(False)
+        self.go.setEnabled(current is not None)
+        total = len(self.targets)
+        if not total:
+            self.count.setText("No old scans with a position yet.")
+        elif len(shown) == total:
+            self.count.setText(f"{total} clusters with a position, newest first.")
+        else:
+            self.count.setText(f"{len(shown)} of {total} clusters match.")
+
+    def _item(self, key: str | None) -> QListWidgetItem | None:
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if self._key(item) == key:
+                return item
+        return None
+
+    @staticmethod
+    def _key(item: QListWidgetItem) -> str:
+        return str(item.data(Qt.ItemDataRole.UserRole))
+
+    def _current_changed(
+        self, item: QListWidgetItem | None, _previous: QListWidgetItem | None = None
+    ) -> None:
+        self.go.setEnabled(item is not None)
+        if item is not None:
+            self.key = self._key(item)
+            self.selected.emit(self.key)
+
+    def _go(self) -> None:
+        if self.key is not None:
+            self.navigate.emit(self.key)
+
+
 class MapPanel(QWidget):
     shown = Signal()  # the tab came into view: time to read this PC's scans again
     refresh_clicked = Signal()
     everyone_toggled = Signal(bool)
     texture_wanted = Signal(str)  # body id: an Analyst looks at it and it has no texture yet
+    navigate_requested = Signal(object)  # ScanTarget: an Analyst wants to fly to it
+    stop_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -252,8 +515,15 @@ class MapPanel(QWidget):
         self._local: list[ScanPosition] = []
         self._uploaded: list[ScanPosition] | None = None
         self.by_body: dict[str, list[MapPoint]] = {}
+        self.targets: list[ScanTarget] = []
         self._textures: dict[str, QPixmap] = {}
         self._texture_notes: dict[str, str] = {}
+        self.selected: str | None = None  # the target key picked in the list or on the map
+        self.me: tuple[str, LatLon] | None = None  # your body and lat/lon, on a planet or moon
+        self._me_body: str | None = None  # the body you were last on: the map follows changes
+        self._where = ""
+        self._position_at = 0.0  # time.monotonic() of the newest position
+        self.nav_key: str | None = None  # the cluster being navigated to
 
         self.mine_button = QPushButton("Mine")
         self.everyone_button = QPushButton("Everyone")
@@ -285,40 +555,87 @@ class MapPanel(QWidget):
 
         self.summary = QLabel()
         self.summary.setWordWrap(True)
+        self.you = QLabel()
+        self.you.setWordWrap(True)
+        self.you.setTextFormat(Qt.TextFormat.PlainText)
+        self.nav_text = QLabel()
+        self.nav_text.setWordWrap(True)
+        self.nav_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.clicked.connect(self.stop_requested.emit)
+        self.nav_row = QWidget()
+        nav = QHBoxLayout(self.nav_row)
+        nav.setContentsMargins(0, 0, 0, 0)
+        nav.addWidget(self.nav_text, 1)
+        nav.addWidget(self.stop_button)
+        self.nav_row.setVisible(False)
+
         self.view = MapView()
+        self.view.dot_clicked.connect(self._dot_clicked)
         self.legend = QLabel()
         self.legend.setTextFormat(Qt.TextFormat.RichText)
         self.legend.setWordWrap(True)
         self.credit = QLabel()
         self.credit.setProperty("role", "hint")
         self.credit.setWordWrap(True)
+        map_column = QWidget()
+        column = QVBoxLayout(map_column)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self.view, 1)
+        column.addWidget(self.legend)
+        column.addWidget(self.credit)
+
+        self.picker = ScanPicker()
+        self.picker.selected.connect(self._target_picked)
+        self.picker.navigate.connect(self._navigate)
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.addWidget(map_column)
+        self.split.addWidget(self.picker)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 1)
+        self.split.setChildrenCollapsible(False)
 
         box = QVBoxLayout(self)
         box.addLayout(top)
         box.addWidget(self.summary)
-        box.addWidget(self.view, 1)
-        box.addWidget(self.legend)
-        box.addWidget(self.credit)
+        box.addWidget(self.you)
+        box.addWidget(self.nav_row)
+        box.addWidget(self.split, 1)
         self._notice: tuple[str, bool] | None = None
+        self.ages = QTimer(self)
+        self.ages.setInterval(1000)
+        self.ages.timeout.connect(self._show_you)
+        self.ages.start()
+        self._show_you()
         self.set_access(False)
 
     # -- what the controller tells it -----------------------------------------------------
 
     def set_access(self, analyst: bool) -> None:
-        """Analysts get the everyone view and the textures; anyone else neither."""
+        """Analysts get the everyone view, the textures and the old scans; anyone else none."""
         self.analyst = analyst
         self.everyone_button.setEnabled(analyst)
         self.everyone_button.setToolTip(
             "Everyone's uploaded scans" if analyst else "For Analysts: ask an admin for the role"
         )
+        self.picker.setVisible(analyst)
         if not analyst:
             self._uploaded = None
             self._textures.clear()
             self._texture_notes.clear()
+            self.selected = None
+            self.picker.select(None)
             if self.everyone:
                 self.mine_button.setChecked(True)
                 self.everyone = False
         self._rebuild()
+
+    def show_everyone(self, on: bool) -> None:
+        """Switches to everyone's scans (or back) as if the button had been clicked."""
+        if on and not self.analyst:
+            return
+        (self.everyone_button if on else self.mine_button).setChecked(True)
+        self._set_everyone(on)
 
     def set_local(self, scans: list[ScanPosition]) -> None:
         self._local = scans
@@ -349,6 +666,57 @@ class MapPanel(QWidget):
         """Everyone's scans are loaded (they stay until the role goes or Refresh)."""
         return self._uploaded is not None
 
+    # -- what the app tells it --------------------------------------------------------------
+
+    def set_position(self, position: Position | None) -> None:
+        """A new live position (None: this read had none; the last one stays, ageing).
+
+        Arriving on another planet or moon shows that body's map."""
+        if position is None:
+            return
+        self._position_at = time.monotonic()
+        self._where, at, body = where_text(position)
+        me = (body, at) if body is not None and at is not None else None
+        moved = me != self.me
+        self.me = me
+        if body != self._me_body:
+            self._me_body = body
+            if body is not None and body != self.body:
+                self.pick(body)
+                moved = False  # pick() drew everything
+        if moved:
+            self._draw_markers()
+            self._show_legend()
+        self._show_you()
+
+    def show_navigation(self, key: str | None, label: str = "", fix: NavFix | None = None) -> None:
+        """The navigation's target (None: none) and its latest fix, for the line above the map."""
+        changed = key != self.nav_key
+        self.nav_key = key
+        self.nav_row.setVisible(key is not None)
+        if key is not None:
+            self.nav_text.setText(f"Navigating to {label}" + self._fix_text(fix))
+        if changed:
+            self._draw_markers()
+
+    @staticmethod
+    def _fix_text(fix: NavFix | None) -> str:
+        if fix is None or fix.age is None:
+            return f": no position yet ({TURN_ON})"
+        frame = fix.frame
+        if frame is None:
+            return ": no zone in common with it yet; fly to its planet, moon or field"
+        parts = [format_distance(frame.distance)]
+        if fix.closing_speed is not None:
+            parts.append(format_speed(fix.closing_speed))
+        if fix.eta is not None:
+            parts.append(f"ETA {format_eta(fix.eta)}")
+        if frame.approximate:
+            parts.append("approximate until you reach its zone")
+        if fix.age > STALE_S:
+            parts.append(f"position {fix.age:.0f} s old")
+        return " · " + " · ".join(parts)
+
     # -- building ---------------------------------------------------------------------------
 
     def _scans(self) -> list[ScanPosition]:
@@ -357,7 +725,12 @@ class MapPanel(QWidget):
         return self._local
 
     def _rebuild(self) -> None:
-        self.by_body = cluster_points(self._scans())
+        scans = self._scans()
+        self.by_body = cluster_points(scans)
+        self.targets = scan_targets(scans) if self.analyst else []
+        self.picker.set_targets(self.targets)
+        if self.selected is not None and self._target(self.selected) is None:
+            self.selected = None
         choices = body_choices(self.by_body)
         with_points = [c for c in choices if c[2] > 0]
         if not self._picked or self.body not in BODIES:
@@ -419,6 +792,13 @@ class MapPanel(QWidget):
         texture = self._textures.get(body or "") if self.analyst else None
         self.view.set_texture(texture)
         self.view.set_points(points, colors, ring_own=self.everyone)
+        self._draw_markers()
+        self._show_legend()
+        self._show_credit(texture, body)
+
+    def _show_legend(self) -> None:
+        points = self.by_body.get(self.body or "", [])
+        colors = deposit_colors(points)
         self.legend.setText(
             "  ".join(
                 f'<span style="color:{c}">●</span> {html.escape(d)}'
@@ -426,11 +806,14 @@ class MapPanel(QWidget):
                 for d, c in colors.items()
             )
             + (
-                '  <span style="color:#b8f0ff">◯</span> scanned on this PC'
+                f'  <span style="color:{style.CYAN}">◯</span> scanned on this PC'
                 if self.everyone and points
                 else ""
             )
+            + (f'  <span style="color:{style.CYAN}">◆</span> you' if self._me_here() else "")
         )
+
+    def _show_credit(self, texture: QPixmap | None, body: str | None) -> None:
         if texture is not None:
             self.credit.setText(
                 CREDIT + " Wheel to zoom, drag to pan, double-click for the whole map."
@@ -443,6 +826,65 @@ class MapPanel(QWidget):
             if not note and body:
                 self.texture_wanted.emit(body)
         self._show_summary()
+
+    # -- markers and picking ---------------------------------------------------------------
+
+    def _me_here(self) -> LatLon | None:
+        return self.me[1] if self.me is not None and self.me[0] == self.body else None
+
+    def _spot(self, key: str | None) -> LatLon | None:
+        """Where a cluster sits on the body shown: its dot, else its target's lat/lon."""
+        if key is None:
+            return None
+        for p in self.by_body.get(self.body or "", []):
+            if p.cluster_key == key:
+                return (p.lat, p.lon)
+        target = self._target(key)
+        if target is not None and target.body == self.body and target.lat is not None:
+            return (target.lat, target.lon)  # type: ignore[return-value]
+        return None
+
+    def _draw_markers(self) -> None:
+        self.view.set_markers(self._me_here(), self._spot(self.nav_key), self._spot(self.selected))
+
+    def _target(self, key: str) -> ScanTarget | None:
+        return next((t for t in self.targets if t.key == key), None)
+
+    def _target_picked(self, key: str) -> None:
+        """Picked in the list: show its body, ring its dot."""
+        self.selected = key
+        target = self._target(key)
+        if target is not None and target.body is not None and target.body != self.body:
+            self.pick(target.body)
+        else:
+            self._draw_markers()
+        spot = self._spot(key)
+        if spot is not None:
+            self.view.show_point(spot)
+
+    def _dot_clicked(self, key: str) -> None:
+        if not self.analyst or self._target(key) is None:
+            return
+        self.selected = key
+        self.picker.select(key)
+        self._draw_markers()
+
+    def _navigate(self, key: str) -> None:
+        target = self._target(key)
+        if self.analyst and target is not None:
+            self.navigate_requested.emit(target)
+
+    # -- text lines ---------------------------------------------------------------------------
+
+    def _show_you(self) -> None:
+        if not self._position_at:
+            self.you.setText(f"You: no position yet ({TURN_ON}).")
+            _set_role(self.you, "hint")
+            return
+        age = time.monotonic() - self._position_at
+        stale = age > STALE_S
+        self.you.setText(f"You: {self._where}" + (f" (read {age:.0f} s ago)" if stale else ""))
+        _set_role(self.you, "hint" if stale else "")
 
     def _show_summary(self) -> None:
         if self._notice is not None:

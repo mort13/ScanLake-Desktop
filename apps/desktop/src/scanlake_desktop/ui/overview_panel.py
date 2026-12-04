@@ -4,6 +4,7 @@ In a shared session the cards include the other members' clusters. They are orde
 help, on the way, open, done, then newest scan first. Clicking a card makes it the navigation
 target (clicking it again, or Stop, ends that); the box below shows the distance, offset,
 closing speed and ETA from the live position. Each card can be marked done or need help.
+An Analyst can also pick an old scan on the Map tab: it is navigated to here without a card.
 """
 
 from __future__ import annotations
@@ -259,6 +260,9 @@ class OverviewPanel(QWidget):
         box.addWidget(nav)
 
         self.target_id: str | None = None
+        # A target picked elsewhere (an old scan on the Map tab), with its heading
+        self.external: ClusterSummary | None = None
+        self.external_label = ""
         self.set_compass_status()
         self.show_clusters([])
 
@@ -334,12 +338,18 @@ class OverviewPanel(QWidget):
 
     # -- target -----------------------------------------------------------------------------
 
-    def _summary(self, cluster_id: str | None) -> ClusterSummary | None:
+    def _card_summary(self, cluster_id: str | None) -> ClusterSummary | None:
         return next((s for s in self.summaries if s.cluster_id == cluster_id), None)
+
+    def _summary(self, cluster_id: str | None) -> ClusterSummary | None:
+        found = self._card_summary(cluster_id)
+        if found is None and self.external is not None and self.external.cluster_id == cluster_id:
+            return self.external
+        return found
 
     def click(self, cluster_id: str) -> None:
         """A card was clicked: its cluster becomes the target, or stops being it."""
-        summary = self._summary(cluster_id)
+        summary = self._card_summary(cluster_id)
         if summary is None:
             return
         if summary.cluster_id == self.target_id:
@@ -347,17 +357,29 @@ class OverviewPanel(QWidget):
         elif not summary.has_position:
             self.hint.setText(f"{target_label(summary)} has no position to navigate to.")
         else:
+            self.external = None
             self.set_target(summary.cluster_id)
             self.target_selected.emit(summary.cluster_id)
+
+    def set_external_target(self, summary: ClusterSummary, label: str) -> None:
+        """Navigates to a cluster that has no card here (an old scan picked on the Map tab)."""
+        self.external, self.external_label = summary, label
+        self.set_target(summary.cluster_id)
 
     def set_target(self, cluster_id: str | None) -> None:
         summary = self._summary(cluster_id)
         self.target_id = summary.cluster_id if summary else None
+        if summary is None or summary is not self.external:
+            self.external = None
         self._select(self.target_id)
         self.stop.setEnabled(summary is not None)
-        self.target.setText(target_label(summary) if summary else "No target")
         if summary is None:
+            self.target.setText("No target")
             self.show_fix(None)
+        elif summary is self.external:
+            self.target.setText(f"Old scan: {self.external_label}")
+        else:
+            self.target.setText(target_label(summary))
 
     def clear_target(self) -> None:
         had = self.target_id is not None

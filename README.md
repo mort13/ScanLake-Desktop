@@ -17,10 +17,15 @@ frame, and votes over several frames before you stage a scan.
   game shows a dot that sits in the middle when you face the cluster (how the game's camera
   angles work is built in: no calibration needed).
 - **Map tab**: clusters with a position on a planet or moon, one dot per cluster on a
-  latitude/longitude map (wheel zooms, drag pans). Everyone sees their own scans. Analysts (a
-  role the admins give in the Dashboard) also get the planet textures and everyone's uploaded
-  scans, both from the Dashboard with the Discord login; the textures are kept in the data
-  folder and deleted when the role goes.
+  latitude/longitude map (wheel zooms, drag pans), and you: a diamond on the planet or moon
+  you are on (the map follows you there), else a line saying where you are. Everyone sees their
+  own scans. Analysts (a role the admins give in the Dashboard; admins count as Analysts) also
+  get the planet textures and everyone's uploaded scans, pulled from the Dashboard with the
+  Discord login as they log in, and the **Old scans** list: pick a cluster (or click its dot),
+  Navigate, and the Overview and the in-game compass steer to it, as to a cluster of the
+  session. Guidance needs a zone in common with the scan: on a planet or moon, its zone; in a
+  field, the field's (scans uploaded since 2026-11-21 keep only that line). The textures are
+  kept in the data folder and deleted when the role goes; the uploads stay in memory.
 - **Shared sessions**: Share → Invite copies a link, the others paste it under Share → Join….
   Everyone in the session sees each other's clusters, can mark them done or need help, and sees
   who is on the way where (Crew tab). Each member still uploads their own scans.
