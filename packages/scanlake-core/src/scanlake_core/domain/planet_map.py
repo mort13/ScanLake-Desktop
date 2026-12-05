@@ -11,12 +11,15 @@ The same rules as the Dashboard's Map tab (src/lib/planetMap.js there): keep the
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import statistics
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from functools import cache
+from importlib import resources
 
 # Body id (the game's object container name) -> name, in system order
 BODIES: dict[str, str] = {
@@ -184,3 +187,51 @@ def body_choices(by_body: dict[str, list[MapPoint]]) -> list[tuple[str, str, int
 def marker_size(rocks: int) -> float:
     """Marker diameter in px for a cluster of `rocks` scans."""
     return min(28.0, 7.0 + 3.0 * math.sqrt(max(1, rocks)))
+
+
+_MARKER_KINDS = {"LandingZone": "landing zone", "Outpost": "outpost", "NavPoint": "nav point"}
+
+
+@dataclass(frozen=True)
+class QuantumMarker:
+    """A POI on a planet or moon that the game offers as a quantum travel destination."""
+
+    name: str
+    type: str  # the game's starmap type: LandingZone, Outpost, NavPoint
+    lat: float
+    lon: float
+
+    @property
+    def kind(self) -> str:
+        return _MARKER_KINDS.get(self.type, "point of interest")
+
+
+@cache
+def _quantum_data() -> tuple[str, dict[str, str], dict[str, tuple[QuantumMarker, ...]]]:
+    """(the build, the bodies read from another build, the markers by body)."""
+    raw = json.loads(
+        resources.files("scanlake_core.domain").joinpath("data/planet_pois.json").read_text("utf-8")
+    )
+    bodies = {
+        body: tuple(QuantumMarker(m["name"], m["type"], m["lat"], m["lon"]) for m in markers)
+        for body, markers in raw["bodies"].items()
+    }
+    return raw["build"], raw.get("bodyBuilds", {}), bodies
+
+
+def quantum_markers(body: str | None) -> list[QuantumMarker]:
+    """A body's quantum markers, landing zones last (they draw on top).
+
+    `data/planet_pois.json` is made from the game files by Terrain/pois/extract_pois.py (the
+    same file as the Dashboard's src/lib/planetPois.json): the POIs' positions in the body's
+    own frame, so the same latitude/longitude as the scans.
+    """
+    markers = _quantum_data()[2].get(body or "", ())
+    return sorted(markers, key=lambda m: m.type == "LandingZone")
+
+
+def quantum_markers_build(body: str | None = None) -> str:
+    """The game version a body's quantum markers were read from: "4.10.201.48085", or e.g.
+    "PTU 5.0.203.46557" for a body LIVE does not have yet (Nyx I)."""
+    build, body_builds, _ = _quantum_data()
+    return body_builds.get(body or "", build)

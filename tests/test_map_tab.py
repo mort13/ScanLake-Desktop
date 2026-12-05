@@ -15,8 +15,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import respx
-from PySide6.QtCore import QBuffer, QIODevice, Qt
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QHelpEvent, QImage, QMouseEvent
+from PySide6.QtWidgets import QApplication, QToolTip
 
 from scanlake_core.domain.capture import Capture, FieldValue
 from scanlake_core.domain.planet_map import ScanPosition
@@ -320,6 +321,33 @@ def test_member_sees_own_scans_on_a_plain_grid(
     assert "Iron" in panel.view.dots[0].toolTip()
 
 
+def test_quantum_markers_for_everyone_and_a_button_hides_them(
+    qtbot: Any, db: Database, scans: dict[str, str]
+) -> None:
+    panel, controller = _controller(qtbot, db, FakeClient([], None))
+    controller.reload_local()
+    panel.pick("stanton2b")  # Daymar: no scans here, but its markers
+    tips = [item.toolTip() for item in panel.view.qt_items]
+    assert any("<b>Kudre Ore</b>" in tip and "Quantum marker · outpost" in tip for tip in tips)
+    count = len(panel.view.qt_items)
+    assert count > 20
+    assert f"{count} quantum markers" in panel.summary.text()
+    assert f"quantum marker ({count})" in panel.legend.text()
+    assert "Quantum markers from the game files" in panel.credit.text()
+    assert all(item.zValue() < 3 for item in panel.view.qt_items)  # under the cluster dots
+
+    panel.pick("nyx1")  # read from the PTU build: LIVE has no Nyx I yet
+    assert len(panel.view.qt_items) == 25
+    assert "Star Citizen PTU 5." in panel.credit.text()
+    panel.pick("stanton2b")
+
+    panel.qt_button.click()
+    assert panel.view.qt_items == []
+    assert "quantum marker" not in panel.legend.text()
+    panel.qt_button.click()
+    assert len(panel.view.qt_items) == count
+
+
 def test_analyst_gets_textures_and_everyone(
     qtbot: Any, db: Database, scans: dict[str, str], tmp_path: Path
 ) -> None:
@@ -504,6 +532,154 @@ def test_analyst_picks_an_old_scan_and_navigates(
     assert stops == [True]
     panel.show_navigation(None)
     assert not panel.nav_row.isVisibleTo(panel) and panel.view.target_item is None
+
+
+def test_the_old_scans_filter_narrows_the_map(
+    qtbot: Any, db: Database, scans: dict[str, str]
+) -> None:
+    panel, _ = _panel(qtbot, db, analyst=True)
+    search = panel.picker.search
+    assert panel.body == "pyro1" and len(panel.view.dots) == 2
+    shale = next(d for d in panel.view.dots if "Shale" in d.toolTip()).brush().color().name()
+
+    search.setText("shale")
+    assert [d.toolTip().split("<br>")[0] for d in panel.view.dots] == ["<b>Shale</b>"]
+    assert panel.view.dots[0].brush().color().name() == shale  # colours stay put
+    assert [c.text() for c in panel.chip_group.buttons()] == ["Pyro I  1"]
+    assert "Pyro I: 1 of 2 clusters match the filter" in panel.summary.text()
+    assert "Shale (1)" in panel.legend.text() and "Granite" not in panel.legend.text()
+
+    search.setText("iron")  # nothing on Pyro I: the map goes where the matches are
+    assert panel.body == "stanton4a" and len(panel.view.dots) == 1
+    assert [c.text() for c in panel.chip_group.buttons()] == ["Calliope  1"]
+
+    search.clear()
+    assert panel.body == "stanton4a"
+    assert [c.text() for c in panel.chip_group.buttons()] == ["Pyro I  2", "Calliope  1"]
+    panel.pick("pyro1")
+    assert len(panel.view.dots) == 2 and "match the filter" not in panel.summary.text()
+
+
+def test_members_have_no_filter(qtbot: Any, db: Database, scans: dict[str, str]) -> None:
+    panel, _ = _panel(qtbot, db, analyst=False)
+    panel.picker.search.setText("shale")  # the list is hidden, and so is its filter
+    assert len(panel.view.dots) == 2
+
+
+def _move(panel: MapPanel, at: QPoint, buttons: Qt.MouseButton = Qt.MouseButton.NoButton) -> None:
+    viewport = panel.view.viewport()
+    QApplication.sendEvent(
+        viewport,
+        QMouseEvent(
+            QEvent.Type.MouseMove, QPointF(at), QPointF(viewport.mapToGlobal(at)),
+            Qt.MouseButton.NoButton, buttons, Qt.KeyboardModifier.NoModifier,
+        ),
+    )  # fmt: skip
+
+
+def test_tooltips_show_at_once_without_the_focus(
+    qtbot: Any, db: Database, scans: dict[str, str]
+) -> None:
+    """Qt's own tooltips wait 0.7 s and need the active window: with the game in front, the
+    map showed none."""
+    panel, _ = _panel(qtbot, db, analyst=True)
+    panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    panel.resize(1200, 800)
+    panel.show()
+    view = panel.view
+    effects = (Qt.UIEffect.UI_FadeTooltip, Qt.UIEffect.UI_AnimateTooltip)
+    was = [QApplication.isEffectEnabled(e) for e in effects]
+    for effect in effects:  # shown at once, not faded in by a timer
+        QApplication.setEffectEnabled(effect, False)
+    try:
+        panel.pick("stanton2b")
+        marker = next(m for m in view.qt_items if "<b>Kudre Ore</b>" in m.toolTip())
+        at = view.mapFromScene(marker.pos())
+        _move(panel, at + QPoint(2, 1))  # a few pixels off still counts
+        assert QToolTip.isVisible() and "Kudre Ore" in QToolTip.text()
+
+        empty = view.mapFromScene(*scene_pos(87, -170))
+        assert view.tip_at(empty) == ""
+        _move(panel, empty)
+        qtbot.waitUntil(lambda: not QToolTip.isVisible(), timeout=2000)  # Qt hides after 0.3 s
+        _move(panel, at, buttons=Qt.MouseButton.LeftButton)  # dragging the map
+        assert not QToolTip.isVisible()
+
+        # A dot inside the picked cluster's ring: the dot's tooltip, and the ring's line
+        panel.pick("pyro1")
+        dot = next(d for d in view.dots if "Shale" in d.toolTip())
+        panel.picker.select(dot.data(0))
+        panel._target_picked(dot.data(0))
+        at = view.mapFromScene(dot.pos())
+        _move(panel, at)
+        assert "<b>Shale</b>" in QToolTip.text() and "Picked in the list" in QToolTip.text()
+        # Qt's own late tooltip event shows the same
+        QToolTip.hideText()
+        QApplication.sendEvent(
+            view.viewport(), QHelpEvent(QEvent.Type.ToolTip, at, view.viewport().mapToGlobal(at))
+        )
+        assert "<b>Shale</b>" in QToolTip.text() and "Picked in the list" in QToolTip.text()
+    finally:
+        QToolTip.hideText()
+        for effect, on in zip(effects, was, strict=True):
+            QApplication.setEffectEnabled(effect, on)
+
+
+def _drag(panel: MapPanel, start: QPoint, end: QPoint) -> None:
+    """Drags the map with the left button, in a few steps."""
+    viewport = panel.view.viewport()
+
+    def send(kind: QEvent.Type, at: QPoint, button: Qt.MouseButton, held: Qt.MouseButton) -> None:
+        QApplication.sendEvent(
+            viewport,
+            QMouseEvent(kind, QPointF(at), QPointF(viewport.mapToGlobal(at)), button, held,
+                        Qt.KeyboardModifier.NoModifier),
+        )  # fmt: skip
+
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    send(QEvent.Type.MouseButtonPress, start, left, left)
+    for i in range(1, 5):
+        send(QEvent.Type.MouseMove, start + (end - start) * (i / 4), none, left)
+    send(QEvent.Type.MouseButtonRelease, end, left, none)
+
+
+def test_the_map_wraps_round_in_longitude(qtbot: Any, db: Database, scans: dict[str, str]) -> None:
+    from scanlake_desktop.ui.map_panel import WORLD, Echo
+
+    panel, _ = _panel(qtbot, db, analyst=False)
+    panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    panel.resize(1200, 800)
+    panel.show()
+    panel.pick("pyro1")
+    view = panel.view
+    px = 1 / view.transform().m11()  # scene units per pixel
+    assert abs(view.middle() - WORLD / 2) < 2 * px  # 0° in the middle
+    echoes = [item for item in view.scene().items() if isinstance(item, Echo)]
+    assert sum(echo.source in view.dots for echo in echoes) == 2 * len(view.dots)
+
+    # Dragged 700 px to the left: past 180°, and back in at −180° (a turn back, the same view)
+    _drag(panel, QPoint(1000, 300), QPoint(300, 300))
+    turned = WORLD / 2 + 700 * px - WORLD
+    assert abs(view.middle() - turned) < 2 * px
+
+    # The dot at 90°E now shows to the left of −180°, on the echo: it answers there all the same
+    dot = next(d for d in view.dots if "Granite" in d.toolTip())
+    at = view.mapFromScene(dot.pos() - QPointF(WORLD, 0))
+    assert view.viewport().rect().contains(at)
+    assert view.dot_at(at) == dot.data(0)
+    assert "<b>Granite</b>" in view.tip_at(at)
+
+    panel.resize(1100, 800)  # the whole map stays turned
+    QApplication.processEvents()
+    assert abs(view.middle() - turned) < 2 * px
+    QApplication.sendEvent(
+        view.viewport(),
+        QMouseEvent(QEvent.Type.MouseButtonDblClick, QPointF(500, 300),
+                    QPointF(view.viewport().mapToGlobal(QPoint(500, 300))),
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier),
+    )  # fmt: skip
+    assert abs(view.middle() - WORLD / 2) < 2 * px  # a double click: 0° in the middle again
 
 
 def test_navigation_text_from_a_fix() -> None:

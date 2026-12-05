@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +17,13 @@ from scanlake_core.domain.planet_map import (
     lat_lon,
     marker_size,
     merge_scans,
+    quantum_markers,
+    quantum_markers_build,
+)
+
+DATA = Path(__file__).resolve().parents[1] / "packages/scanlake-core/src/scanlake_core/domain"
+DASHBOARD_COPY = (
+    Path(__file__).resolve().parents[2] / "ScanLake Dashboard" / "src/lib/planetPois.json"
 )
 
 
@@ -154,3 +163,39 @@ def test_body_choices() -> None:
 def test_marker_size_grows_and_is_capped() -> None:
     assert marker_size(1) < marker_size(9)
     assert marker_size(10_000) == 28
+
+
+def test_quantum_markers_of_a_body_landing_zones_last() -> None:
+    markers = quantum_markers("stanton1")
+    assert markers[-1].name == "Lorville" and markers[-1].kind == "landing zone"
+    assert all(m.type != "LandingZone" for m in markers[:-1])
+    kudre = next(m for m in quantum_markers("stanton2b") if m.name == "Kudre Ore")
+    assert kudre.kind == "outpost"
+    assert kudre.lat == pytest.approx(-38.8, abs=0.1)
+    assert kudre.lon == pytest.approx(-50.38, abs=0.1)
+    assert quantum_markers("pyro5") == []  # a gas giant: nothing on its surface
+    assert quantum_markers(None) == []
+
+
+def test_quantum_marker_data_fits_the_map() -> None:
+    assert quantum_markers_build().count(".") == 3
+    assert quantum_markers_build("stanton1") == quantum_markers_build()
+    for body in BODIES:
+        for m in quantum_markers(body):
+            assert m.name and not m.name.startswith("@"), (body, m)
+            assert -90 <= m.lat <= 90 and -180 <= m.lon <= 180, (body, m)
+
+
+def test_nyx_i_comes_from_the_ptu_build_until_live_has_it() -> None:
+    assert quantum_markers_build("nyx1").startswith("PTU ")
+    hubs = quantum_markers("nyx1")  # the location generator's hubs; its other sites are hidden
+    assert len(hubs) == 25 and all(m.kind == "outpost" for m in hubs)
+    assert any(m.name == "Shubin Hub EBN-082" for m in hubs)
+
+
+@pytest.mark.skipif(
+    not DASHBOARD_COPY.exists(), reason="ScanLake Dashboard checkout not next to this one"
+)
+def test_quantum_markers_match_the_dashboard() -> None:
+    ours = json.loads((DATA / "data/planet_pois.json").read_text("utf-8"))
+    assert ours == json.loads(DASHBOARD_COPY.read_text("utf-8"))
