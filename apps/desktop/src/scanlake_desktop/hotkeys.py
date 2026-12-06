@@ -8,18 +8,31 @@ from __future__ import annotations
 
 import logging
 import os
+from functools import cache
+from types import ModuleType
 
 from PySide6.QtCore import QObject, Signal, SignalInstance
 
 log = logging.getLogger(__name__)
 
 
-def parse_key(name: str) -> object | None:
-    """'f9' -> Key.f9, 'x' -> KeyCode('x'); None for an empty or unknown name."""
-    from pynput import keyboard
+@cache
+def _keyboard() -> ModuleType | None:
+    """pynput's keyboard, or None where it cannot run (e.g. no display server on Linux CI)."""
+    try:
+        from pynput import keyboard
+    except Exception as err:
+        log.warning("global hotkeys unavailable: %s", err)
+        return None
+    return keyboard
 
+
+def parse_key(name: str) -> object | None:
+    """'f9' -> Key.f9, 'x' -> KeyCode('x'); None for an empty or unknown name, or without
+    hotkeys on this system."""
+    keyboard = _keyboard()
     name = name.strip().lower()
-    if not name:
+    if keyboard is None or not name:
         return None
     if hasattr(keyboard.Key, name):
         return getattr(keyboard.Key, name)
@@ -54,10 +67,8 @@ class HotkeyService(QObject):
     def _start(self) -> None:
         if os.environ.get("SCANLAKE_NO_HOTKEYS"):
             return
-        try:
-            from pynput import keyboard
-        except Exception as err:  # e.g. no display server on Linux CI
-            log.warning("global hotkeys unavailable: %s", err)
+        keyboard = _keyboard()
+        if keyboard is None:
             return
 
         def on_press(key: object) -> None:

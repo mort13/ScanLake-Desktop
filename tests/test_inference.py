@@ -99,7 +99,10 @@ def test_batch_n_equals_batch_1(cpu: OrtEngine) -> None:
 
 @pytest.mark.skipif(not dml_available(), reason="DirectML not available")
 def test_directml_matches_cpu(cpu: OrtEngine, word_models: Path) -> None:
-    gpu = OrtEngine(ModelFiles(word_models), "dml")
+    try:
+        gpu = OrtEngine(ModelFiles(word_models), "dml")
+    except RuntimeError as err:  # listed, but no adapter to run on (CI runners have no GPU)
+        pytest.skip(str(err))
     batch = _batch(14, seed=3)
     assert np.allclose(gpu.digits(batch), cpu.digits(batch), atol=1e-3)
     assert np.allclose(gpu.words(batch[:6]), cpu.words(batch[:6]), atol=1e-3)
