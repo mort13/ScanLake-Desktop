@@ -1,7 +1,9 @@
-"""The Crew tab: who is in the shared session, what they do, fly and where they are heading.
+"""The Crew tab: who is in the shared session, what they do, fly, where they are heading and
+where their ship is.
 
-Everyone sets their own roles, ship and crew here; members are listed grouped by crew. Names
-and texts of other members come from the network and are shown as plain text only.
+Everyone sets their own roles, ship and crew here, and whether the others see where their ship
+is; members are listed grouped by crew. Names and texts of other members come from the network
+and are shown as plain text only.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QGroupBox,
@@ -28,8 +31,10 @@ from PySide6.QtWidgets import (
 from scanlake_core.domain.crew import NAME_MAX, ROLES, Member
 from scanlake_desktop.ui.style import MUTED
 
-COLUMNS = ["Name", "Roles", "Ship", "Status", "Heading to"]
+COLUMNS = ["Name", "Roles", "Ship", "Status", "Heading to", "Where"]
+WHERE = COLUMNS.index("Where")
 NO_CREW = "No crew"
+USER_ID = Qt.ItemDataRole.UserRole
 
 
 def group_members(members: Sequence[Member]) -> list[tuple[str, list[Member]]]:
@@ -47,6 +52,7 @@ def group_members(members: Sequence[Member]) -> list[tuple[str, list[Member]]]:
 
 class CrewPanel(QWidget):
     profile_changed = Signal(list, str, str)  # roles, ship, crew
+    share_position_changed = Signal(bool)
     invite_clicked = Signal()
     join_clicked = Signal()
     leave_clicked = Signal()
@@ -96,11 +102,19 @@ class CrewPanel(QWidget):
             edit.setPlaceholderText(placeholder)
             edit.editingFinished.connect(self._emit_profile)
             combo.activated.connect(self._emit_profile)
+        self.share_position = QCheckBox("Share my location with the session")
+        self.share_position.setChecked(True)
+        self.share_position.setToolTip(
+            "The others see your ship on their Map tab while you are connected. It is read from "
+            "the game's debug info (r_DisplayInfo) and kept by no one."
+        )
+        self.share_position.toggled.connect(self.share_position_changed.emit)
         you = QGroupBox("You")
         form = QFormLayout(you)
         form.addRow("Roles", roles)
         form.addRow("Ship", self.ship)
         form.addRow("Crew", self.crew)
+        form.addRow("Location", self.share_position)
 
         self.members = QTreeWidget()
         self.members.setColumnCount(len(COLUMNS))
@@ -109,7 +123,8 @@ class CrewPanel(QWidget):
         self.members.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
         header = self.members.header()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(COLUMNS.index("Heading to"), QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(WHERE, QHeaderView.ResizeMode.Stretch)
+        self._where: dict[str, str] = {}
 
         box = QVBoxLayout(self)
         box.addWidget(title)
@@ -129,6 +144,12 @@ class CrewPanel(QWidget):
         self.ship.setCurrentText(ship)
         self.crew.setCurrentText(crew)
         self._last = self.profile()
+
+    def set_share_position(self, on: bool) -> None:
+        """Shows the stored choice without announcing a change."""
+        self.share_position.blockSignals(True)
+        self.share_position.setChecked(on)
+        self.share_position.blockSignals(False)
 
     def profile(self) -> tuple[list[str], str, str]:
         roles = [key for key, button in self.roles.items() if button.isChecked()]
@@ -189,13 +210,30 @@ class CrewPanel(QWidget):
                         member.ship or "—",
                         "online" if member.online else "offline",
                         heading.get(member.user_id, ""),
+                        self._where.get(member.user_id, "") if member.online else "",
                     ]
                 )
+                item.setData(0, USER_ID, member.user_id)
                 if not member.online:
                     for column in range(len(COLUMNS)):
                         item.setForeground(column, QColor(MUTED))
                 head.addChild(item)
             head.setExpanded(True)
+
+    def set_where(self, where: Mapping[str, str]) -> None:
+        """user id -> where that member's ship is (or for yourself: whether you share it);
+        changes only that column, so the list does not jump while ships move."""
+        self._where = dict(where)
+        for i in range(self.members.topLevelItemCount()):
+            head = self.members.topLevelItem(i)
+            assert head is not None
+            for j in range(head.childCount()):
+                item = head.child(j)
+                assert item is not None
+                online = item.text(COLUMNS.index("Status")) == "online"
+                text = self._where.get(item.data(0, USER_ID), "") if online else ""
+                if item.text(WHERE) != text:
+                    item.setText(WHERE, text)
 
     def rows(self) -> list[list[str]]:
         """The member list as text, crew headings included (for tests)."""

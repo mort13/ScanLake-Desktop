@@ -21,6 +21,10 @@ from dataclasses import dataclass, field
 from functools import cache
 from importlib import resources
 
+from scanlake_core.domain.position import is_system_zone
+
+LatLon = tuple[float, float]
+
 # Body id (the game's object container name) -> name, in system order
 BODIES: dict[str, str] = {
     "stanton1": "Hurston", "stanton1a": "Arial", "stanton1b": "Aberdeen", "stanton1c": "Magda",
@@ -67,6 +71,20 @@ def lat_lon(x: float, y: float, z: float) -> tuple[float, float, float] | None:
     if not r > 0:
         return None
     return math.degrees(math.asin(z / r)), math.degrees(math.atan2(y, x)), r
+
+
+def where(zone: str, x: float, y: float, z: float) -> tuple[str, str | None, LatLon | None]:
+    """Where a ship at x/y/z in `zone` (its local zone) is, said for a person:
+    (text, body id, lat/lon); body and lat/lon only on a planet or moon."""
+    body = body_of(zone)
+    if body is not None:
+        found = lat_lon(x, y, z)
+        if found is not None:
+            lat, lon, _ = found
+            return f"{BODIES[body]} · {lat:.2f}°, {lon:.2f}°", body, (lat, lon)
+    if is_system_zone(zone):
+        return "in open space, not near a planet or moon", None, None
+    return f"in {zone} (not a planet or moon)", None, None
 
 
 @dataclass(frozen=True)

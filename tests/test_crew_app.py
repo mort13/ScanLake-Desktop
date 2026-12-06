@@ -14,14 +14,33 @@ import pytest
 from PySide6.QtCore import QObject, Signal
 
 from scanlake_core.domain.capture import Capture, FieldValue, utc_timestamp
-from scanlake_core.domain.crew import DONE, NEED_HELP, OPEN, Member, cluster_to_wire
+from scanlake_core.domain.crew import (
+    DONE,
+    NEED_HELP,
+    OPEN,
+    Member,
+    cluster_to_wire,
+    position_to_wire,
+)
 from scanlake_core.domain.navigation import ClusterSummary
 from scanlake_desktop.crew.controller import CrewController
 from scanlake_desktop.crew.room_worker import GONE, OFFLINE, ONLINE, RoomWorker
 from scanlake_desktop.db.database import Database
 from scanlake_io import crew_client
-from tests.test_crew import BOB, CODE, CREW, ME, _member, _room_cluster, _snapshot, _summary
-from tests.test_navigation import _in_field
+from tests.test_crew import (
+    BOB,
+    CODE,
+    CREW,
+    DAYMAR_Y,
+    ME,
+    _bob_on_daymar,
+    _member,
+    _on_daymar,
+    _room_cluster,
+    _snapshot,
+    _summary,
+)
+from tests.test_navigation import SHIP, _in_field, _position
 from tests.test_overview import _order, _start_app
 
 
@@ -307,6 +326,72 @@ def test_controller_syncs_with_the_room(tmp_path: Path, qtbot: Any) -> None:
     db.close()
 
 
+def test_controller_shares_the_ship_position(tmp_path: Path, qtbot: Any) -> None:
+    db = Database(tmp_path / "scanlake.db")
+    now = [100.0]
+    controller = CrewController(
+        db, CREW, lambda: (ME, "Me"), lambda: ([], "", ""), worker_factory=FakeWorker,
+        clock=lambda: now[0], wall_clock=lambda: 50.0,
+    )  # fmt: skip
+    signals: list[str] = []
+    controller.changed.connect(lambda: signals.append("changed"))
+    controller.positions_changed.connect(lambda: signals.append("positions"))
+
+    def sent(position: Any) -> dict[str, Any]:
+        return {"t": "position", "position": position_to_wire(position) if position else None}
+
+    controller.publish_position(_on_daymar())  # not shared yet: kept for later
+    controller.open(db.set_share("sess", CODE))
+    room: FakeWorker = controller.worker
+    room.connect_with({**_snapshot(), "positions": [_bob_on_daymar()]})
+    assert room.take() == [sent(_on_daymar())]
+    (spot,) = controller.spots()  # the room's clock (1 s) runs 49 s behind this PC's (50 s)
+    assert spot.user_id == BOB and spot.read_at == pytest.approx(49.9)
+
+    # Not again within 5 s; after that once it moved 50 m, else once a minute
+    moved = _on_daymar(y=DAYMAR_Y + 400)
+    now[0] = 103
+    controller.publish_position(moved)
+    now[0] = 106
+    controller.publish_position(_on_daymar(y=DAYMAR_Y + 20))
+    assert room.take() == []
+    now[0] = 107
+    controller.publish_position(moved)
+    assert room.take() == [sent(moved)]
+    now[0] = 130
+    controller.publish_position(moved)
+    assert room.take() == []
+    now[0] = 168
+    controller.publish_position(moved)
+    controller.publish_position(None)
+    controller.publish_position(_position((SHIP, -0.01, 9.72, 0.41)))  # nothing to place it by
+    assert room.take() == [sent(moved)]
+
+    # Switched off: the others lose it at once, and nothing goes until it is on again
+    controller.set_share_position(False)
+    assert room.take() == [sent(None)]
+    now[0] = 300
+    controller.publish_position(_on_daymar())
+    assert room.take() == []
+    controller.set_share_position(True)
+    assert room.take() == [sent(_on_daymar())]
+
+    # A new connection gets it only while it is recent (the room stamps it with its own time)
+    now[0] = 400
+    room.connect_with(_snapshot())
+    assert room.take() == []
+
+    # The others' positions only redraw the map and the Crew tab, not the cards
+    signals.clear()
+    room.message.emit({"t": "position", "position": _bob_on_daymar(2_000)})
+    assert [s.read_at for s in controller.spots()] == [pytest.approx(51.0)]
+    room.message.emit({"t": "position_cleared", "userId": BOB})
+    assert signals == ["positions", "positions"] and controller.spots() == []
+    controller.close()
+    assert controller.spots() == []
+    db.close()
+
+
 def test_controller_ends_when_the_room_is_gone(tmp_path: Path, qtbot: Any) -> None:
     controller, db, _ = _controller(tmp_path, qtbot)
     controller.open(db.set_share("sess", CODE))
@@ -349,13 +434,29 @@ def test_crew_panel_groups_members_and_edits_the_own_profile(qtbot: Any) -> None
                     {"1": "Bob #4 · Gold"}, shared=True, can_invite=True, enabled=True)  # fmt: skip
     assert panel.rows() == [
         ["haulers (1)"],
-        ["Cy", "—", "C2", "online", ""],
+        ["Cy", "—", "C2", "online", "", ""],
         ["Mole crew (2)"],
-        ["Zed", "Pilot", "MOLE", "online", "Bob #4 · Gold"],
-        ["<i>Al</i>", "Scout, Laser Operator", "—", "offline", ""],
+        ["Zed", "Pilot", "MOLE", "online", "Bob #4 · Gold", ""],
+        ["<i>Al</i>", "Scout, Laser Operator", "—", "offline", "", ""],
         ["No crew (1)"],
-        ["Di (you)", "—", "—", "online", ""],
+        ["Di (you)", "—", "—", "online", "", ""],
     ]
+
+    # Where the ships are: only that column changes; an offline member shows none
+    panel.set_where({"1": "Daymar · 1.00°, 2.00°", "2": "Yela · 0.00°, 0.00°", "4": "shared"})
+    assert [row[-1] for row in panel.rows() if len(row) > 1] == [
+        "", "Daymar · 1.00°, 2.00°", "", "shared"]  # fmt: skip
+    panel.show_room(members, "4", "https://crew.test/j/x", "", {}, shared=True, can_invite=True,
+                    enabled=True)  # fmt: skip
+    assert panel.rows()[3][-1] == "Daymar · 1.00°, 2.00°"  # kept across a rebuild
+
+    # The location switch: shown as stored without a signal, a click says so
+    shares: list[bool] = []
+    panel.share_position_changed.connect(shares.append)
+    panel.set_share_position(False)
+    assert not panel.share_position.isChecked() and shares == []
+    panel.share_position.click()
+    assert shares == [True]
     assert panel.link.text() == "https://crew.test/j/x" and panel.invite.text() == "Copy link"
     assert panel.leave.isEnabled() and panel.crew.currentText() == "Mole crew"
     assert [panel.crew.itemText(i) for i in range(panel.crew.count())] == ["haulers", "Mole crew"]
@@ -496,7 +597,7 @@ def test_app_invites_and_shows_the_room(
         assert _order(overview) == ["r", mine]  # need help first
         assert overview.cards["r"].title.text() == "Bob · #7 · Gold"
         assert overview.title.text() == "Clusters this session · shared with 1"
-        assert window.crew.rows()[:2] == [["Mole crew (1)"], ["Bob", "—", "—", "online", ""]]
+        assert window.crew.rows()[:2] == [["Mole crew (1)"], ["Bob", "—", "—", "online", "", ""]]
 
         # Navigating to Bob's cluster tells the room, and works with the live position
         overview.click("r")
@@ -530,6 +631,48 @@ def test_app_invites_and_shows_the_room(
         assert not app.crew.shared and not room.running
         assert pings == [(session.session_id, "open")]
         assert app.db.share(session.session_id).active is False
+    finally:
+        app.stop()
+
+
+def test_app_shows_the_crew_on_the_map_and_shares_its_own(
+    qtbot: Any, app_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = _shared_app(app_env, monkeypatch)
+    qtbot.addWidget(app.window)
+    monkeypatch.setattr(crew_client, "create_room", lambda *_, **__: CODE)
+    try:
+        window, me = app.window, app.settings.user_id
+        assert window.crew.share_position.isChecked()  # on unless turned off
+        app.invite_session()
+        qtbot.waitUntil(lambda: app.crew.shared, timeout=5000)
+        room: FakeWorker = app.crew.worker
+        room.connect_with({
+            **_snapshot(), "you": me,
+            "members": [_member(BOB, "Bob", ship="MOLE"), _member(me, "Me")],
+            "positions": [_bob_on_daymar()],
+        })  # fmt: skip
+        room.take()
+        assert [s.name for s in window.map.crew] == ["Bob"]
+        assert "Bob" in window.map.crew_line.text() and window.map.crew_line.isVisibleTo(window)
+        assert [row[-1] for row in window.crew.rows()[1:]] == ["Daymar · 45.00°, 90.00°", "shared"]
+
+        # Your position goes to the room; arriving on Daymar shows Bob there too
+        app._update_navigation(_on_daymar(), 1.0)
+        assert room.take() == [{"t": "position", "position": position_to_wire(_on_daymar())}]
+        assert window.map.body == "stanton2b" and len(window.map.view.crew_items) == 2
+        assert "crew (1)" in window.map.legend.text()
+
+        # Turned off in the Crew tab: stored, and the others lose it
+        window.crew.share_position.click()
+        assert app.settings.crew_share_position is False
+        assert room.take() == [{"t": "position", "position": None}]
+        assert window.crew.rows()[2][-1] == "not shared"
+
+        room.message.emit({"t": "position_cleared", "userId": BOB})
+        assert window.map.crew == [] and window.map.view.crew_items == []
+        assert not window.map.crew_line.isVisibleTo(window)
+        assert window.crew.rows()[1][-1] == ""
     finally:
         app.stop()
 

@@ -81,6 +81,8 @@ class Settings(BaseModel):
     crew_roles: list[str] = Field(default_factory=list)  # scout | laser | pilot | hauler
     crew_ship: str = ""
     crew_group: str = ""  # your crew, e.g. "Mole crew"
+    # Your ship's live position goes to the members while you are connected (never stored)
+    crew_share_position: bool = True
     # Modes
     dev_mode: bool = False
     collect_crops: bool = False  # dev: save ROI crops of saved scans for training
