@@ -654,7 +654,8 @@ def test_app_shows_the_crew_on_the_map_and_shares_its_own(
         })  # fmt: skip
         room.take()
         assert [s.name for s in window.map.crew] == ["Bob"]
-        assert "Bob" in window.map.crew_line.text() and window.map.crew_line.isVisibleTo(window)
+        # isHidden, not isVisibleTo: the Map tab need not be the one in front
+        assert "Bob" in window.map.crew_line.text() and not window.map.crew_line.isHidden()
         assert [row[-1] for row in window.crew.rows()[1:]] == ["Daymar · 45.00°, 90.00°", "shared"]
 
         # Your position goes to the room; arriving on Daymar shows Bob there too
@@ -671,7 +672,7 @@ def test_app_shows_the_crew_on_the_map_and_shares_its_own(
 
         room.message.emit({"t": "position_cleared", "userId": BOB})
         assert window.map.crew == [] and window.map.view.crew_items == []
-        assert not window.map.crew_line.isVisibleTo(window)
+        assert window.map.crew_line.isHidden()
         assert window.crew.rows()[1][-1] == ""
     finally:
         app.stop()
