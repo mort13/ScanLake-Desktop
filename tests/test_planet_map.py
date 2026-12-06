@@ -65,11 +65,17 @@ def test_not_a_body(zone: str | None) -> None:
     assert body_of(zone) is None
 
 
+def _lat_lon(x: float, y: float, z: float) -> tuple[float, float, float]:
+    found = lat_lon(x, y, z)
+    assert found is not None
+    return found
+
+
 def test_lat_lon_axes_as_verseguide() -> None:
     # Checked against VerseGuide's converter on Bloom (km in, degrees out)
-    assert lat_lon(413.9, 0, 0)[:2] == pytest.approx((0, 0))
-    assert lat_lon(0, 413.9, 0)[:2] == pytest.approx((0, 90))
-    assert lat_lon(0, 0, 413.9)[0] == pytest.approx(90)
+    assert _lat_lon(413.9, 0, 0)[:2] == pytest.approx((0, 0))
+    assert _lat_lon(0, 413.9, 0)[:2] == pytest.approx((0, 90))
+    assert _lat_lon(0, 0, 413.9)[0] == pytest.approx(90)
     assert lat_lon(-207, -300, 180) == pytest.approx((26.282, -124.606, 406.5083), abs=1e-3)
     assert lat_lon(0, 0, 0) is None
 
