@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import respx
-from PySide6.QtCore import QBuffer, QIODevice
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QHelpEvent, QImage, QMouseEvent
+from PySide6.QtWidgets import QApplication, QToolTip
 
 from scanlake_core.domain.capture import Capture, FieldValue
 from scanlake_core.domain.planet_map import ScanPosition
@@ -149,11 +151,12 @@ POSITIONS_PARQUET = _table(
     ("gone", 1, "pyro1", 1.0, 2.0, 3.0),  # its scan was deleted
     ("u3", 1, "pyro1", None, 2.0, 3.0),  # unreadable number
 )
+T1 = datetime(2026, 11, 24, 10, 30, 5, 250_000, UTC)
 SCANS_PARQUET = _table(
-    "capture_id cluster_id deposit gravity_well region volume",
-    ("u1", "k1", "Shale", "Pyro I", "", 3.0),
-    ("u2", None, "Iron", "Calliope", None, 1.0),
-    ("u3", "k3", "Iron", "Pyro I", "", 1.0),
+    "capture_id cluster_id timestamp user_name deposit gravity_well region volume",
+    ("u1", "k1", T1, "DocBanzai99", "Shale", "Pyro I", "", 3.0),
+    ("u2", None, T1, "Mort13", "Iron", "Calliope", None, 1.0),
+    ("u3", "k3", T1, "Mort13", "Iron", "Pyro I", "", 1.0),
 )
 
 
@@ -170,10 +173,16 @@ def test_uploaded_scans_join_positions_to_their_scans(tmp_path: Path) -> None:
         return_value=httpx.Response(200, content=SCANS_PARQUET)
     )
     rows = _client(tmp_path).uploaded_scans(TOKEN)
-    assert [(r.capture_id, r.cluster_key, r.zone, r.deposit, r.own) for r in rows] == [
-        ("u1", "k1", "pyro1", "Shale", False),
-        ("u2", "u2", "OOC_Stabton_4a_Calliope", "Iron", False),
+    # Every Zone line (the map keeps the planet ones, navigation all of them)
+    assert [
+        (r.capture_id, r.cluster_key, r.zone_index, r.zone, r.deposit, r.who) for r in rows
+    ] == [
+        ("u1", "k1", 1, "pyro1", "Shale", "DocBanzai99"),
+        ("u1", "k1", 2, "SolarSystem_1", "Shale", "DocBanzai99"),
+        ("u2", "u2", 1, "OOC_Stabton_4a_Calliope", "Iron", "Mort13"),
     ]
+    assert {r.timestamp for r in rows} == {"2026-11-24T10:30:05.250Z"}
+    assert not any(r.own for r in rows)
     # The bearer goes with the private file only
     assert positions.calls[0].request.headers["Authorization"] == f"Bearer {TOKEN}"
     assert "Authorization" not in scans_route.calls[0].request.headers
@@ -312,6 +321,33 @@ def test_member_sees_own_scans_on_a_plain_grid(
     assert "Iron" in panel.view.dots[0].toolTip()
 
 
+def test_quantum_markers_for_everyone_and_a_button_hides_them(
+    qtbot: Any, db: Database, scans: dict[str, str]
+) -> None:
+    panel, controller = _controller(qtbot, db, FakeClient([], None))
+    controller.reload_local()
+    panel.pick("stanton2b")  # Daymar: no scans here, but its markers
+    tips = [item.toolTip() for item in panel.view.qt_items]
+    assert any("<b>Kudre Ore</b>" in tip and "Quantum marker · outpost" in tip for tip in tips)
+    count = len(panel.view.qt_items)
+    assert count > 20
+    assert f"{count} quantum markers" in panel.summary.text()
+    assert f"quantum marker ({count})" in panel.legend.text()
+    assert "Quantum markers from the game files" in panel.credit.text()
+    assert all(item.zValue() < 3 for item in panel.view.qt_items)  # under the cluster dots
+
+    panel.pick("nyx1")  # read from the PTU build: LIVE has no Nyx I yet
+    assert len(panel.view.qt_items) == 25
+    assert "Star Citizen PTU 5." in panel.credit.text()
+    panel.pick("stanton2b")
+
+    panel.qt_button.click()
+    assert panel.view.qt_items == []
+    assert "quantum marker" not in panel.legend.text()
+    panel.qt_button.click()
+    assert len(panel.view.qt_items) == count
+
+
 def test_analyst_gets_textures_and_everyone(
     qtbot: Any, db: Database, scans: dict[str, str], tmp_path: Path
 ) -> None:
@@ -325,14 +361,12 @@ def test_analyst_gets_textures_and_everyone(
     client = FakeClient(uploads, texture)
     panel, controller = _controller(qtbot, db, client)
     controller.reload_local()
-    controller.set_analyst(True)
+    controller.set_analyst(True)  # logged in: everyone's scans are pulled at once
 
-    assert client.calls == ["texture pyro1"]
+    assert client.calls == ["texture pyro1", f"uploads {TOKEN}"]
+    assert panel.everyone and panel.everyone_button.isChecked() and panel.has_uploads
     assert panel.view.texture_item is not None
     assert "VerseGuide" in panel.credit.text()
-
-    panel.everyone_button.click()
-    assert panel.everyone and client.calls[-1] == f"uploads {TOKEN}"
     assert len(panel.view.dots) == 4  # a, b (mine) + k1, k2 (others); a1 counted once
     mine = {r.cluster_key for r in db.map_scans() if r.zone == "pyro1"}
     own = {d.data(0): "scanned here" in d.toolTip() for d in panel.view.dots}
@@ -340,6 +374,14 @@ def test_analyst_gets_textures_and_everyone(
     ring = {d.data(0): d.pen().color().name() for d in panel.view.dots}
     assert {ring[k] for k in mine} == {"#b8f0ff"} and ring["k1"] != "#b8f0ff"
     assert "everyone's uploads" in panel.summary.text()
+
+    # Mine and back: the uploads stay, Refresh pulls them again
+    panel.mine_button.click()
+    assert len(panel.view.dots) == 2
+    panel.everyone_button.click()
+    assert client.calls.count(f"uploads {TOKEN}") == 1
+    controller.refresh()
+    assert client.calls.count(f"uploads {TOKEN}") == 2
 
     # Another body without a texture yet asks for one; a refusal shows as a note
     client.texture_path = None
@@ -359,9 +401,8 @@ def test_analyst_gets_textures_and_everyone(
 def test_failed_uploads_show_a_notice(qtbot: Any, db: Database, scans: dict[str, str]) -> None:
     client = FakeClient(MapDataError("For Analysts only: ask an admin for the role"), None)
     panel, controller = _controller(qtbot, db, client)
-    controller.set_analyst(True)
+    controller.set_analyst(True)  # the pull at login fails
     controller.reload_local()
-    panel.everyone_button.click()
     assert "For Analysts only" in panel.summary.text()
     assert panel.summary.property("role") == "issues"
     assert len(panel.view.dots) == 2  # still this PC's scans
@@ -380,3 +421,287 @@ def test_deposit_colours_and_tooltip() -> None:
     assert list(colors) == ["Gold", "Shale", "unknown deposit"]
     tip = point_tooltip(points[0])
     assert "<b>Shale</b>" in tip and "3 rocks · scanned here" in tip and "1.50°, -2.25°" in tip
+
+
+# -- you, the old scans, navigation ---------------------------------------------------------
+
+
+def _live(zone: str, x: float, y: float, z: float) -> Position:
+    return _position(zone, x, y, z)
+
+
+def _panel(qtbot: Any, db: Database, analyst: bool, uploads: list[ScanPosition] | None = None):
+    client = FakeClient(uploads or [], None)
+    panel, controller = _controller(qtbot, db, client)
+    controller.reload_local()
+    if analyst:
+        controller.set_analyst(True)
+    return panel, controller
+
+
+def test_you_are_shown_and_followed_between_bodies(
+    qtbot: Any, db: Database, scans: dict[str, str]
+) -> None:
+    panel, _ = _panel(qtbot, db, analyst=False)
+    assert panel.you.text().startswith("You: no position yet")
+    assert panel.view.me_item is None
+
+    panel.pick("pyro1")
+    panel.set_position(_live("OOC_Stanton_4a_Calliope", 0, 0, R_CALLIOPE))  # arriving there
+    assert panel.body == "stanton4a"
+    assert panel.you.text() == "You: Calliope · 90.00°, 0.00°"
+    assert panel.view.me_item is not None
+    assert (panel.view.me_item.pos().x(), panel.view.me_item.pos().y()) == scene_pos(90, 0)
+    assert "◆" in panel.legend.text()
+
+    panel.pick("pyro1")  # looking elsewhere: you are not drawn there, and it stays
+    assert panel.view.me_item is None
+    panel.set_position(_live("OOC_Stanton_4a_Calliope", 0, 1, R_CALLIOPE))
+    assert panel.body == "pyro1"
+
+    panel.set_position(_live("ab_mine_pyro_regionc_med_015", 1, 2, 3))
+    assert panel.you.text() == "You: in ab_mine_pyro_regionc_med_015 (not a planet or moon)"
+    panel.set_position(_live("pyro1", R_PYRO1, 0, 0))  # back on a body: shown again
+    assert panel.body == "pyro1" and panel.view.me_item is not None
+
+    space = Position(zones=(ZonePosition(0, "SolarSystem_1", 1e9, 0, 0),))
+    panel.set_position(space)
+    assert panel.you.text() == "You: in open space, not near a planet or moon"
+    assert panel.view.me_item is None
+    panel.set_position(None)  # a read without the debug text: the last place stays
+    assert "open space" in panel.you.text()
+
+
+def test_members_get_no_old_scans(qtbot: Any, db: Database, scans: dict[str, str]) -> None:
+    panel, _ = _panel(qtbot, db, analyst=False)
+    assert not panel.picker.isVisibleTo(panel) and panel.targets == []
+    received: list[object] = []
+    panel.navigate_requested.connect(received.append)
+    panel.view.dot_clicked.emit(panel.view.dots[0].data(0))
+    assert panel.selected is None and received == []
+
+
+def test_analyst_picks_an_old_scan_and_navigates(
+    qtbot: Any, db: Database, scans: dict[str, str]
+) -> None:
+    uploads = [
+        ScanPosition("u1", "k1", "pyro1", 0, 0, R_PYRO1, "Gold", "Pyro I",
+                     zone_index=1, timestamp="2026-12-05T10:00:00.000Z", who="DocBanzai99"),
+        ScanPosition("u2", "k2", "ab_mine_stanton4_med_003", 9e3, 0, 0, "Iron", "Calliope",
+                     zone_index=1, timestamp="2026-11-01T10:00:00.000Z", who="Mort13"),
+    ]  # fmt: skip
+    panel, _ = _panel(qtbot, db, analyst=True, uploads=uploads)
+    picker = panel.picker
+    assert picker.isVisibleTo(panel)
+    # Every cluster with a position, newest first: own ones too, and the field ones
+    keys = [picker.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(picker.list.count())]
+    assert keys[0] == "k1" and set(keys) >= {"k1", "k2"} and len(keys) == len(panel.targets)
+    assert picker.list.item(0).text() == "Gold · 1 rock\nPyro I · 2026-12-05 · DocBanzai99"
+    assert not picker.go.isEnabled()
+
+    picker.search.setText("iron calliope")
+    assert picker.list.count() == 2  # the field upload, and this PC's Calliope cluster
+    picker.search.clear()
+
+    # Picking one in the list shows its body and rings it
+    panel.pick("stanton4a")
+    picker.list.setCurrentRow(0)
+    assert panel.selected == "k1" and panel.body == "pyro1" and picker.go.isEnabled()
+    assert panel.view.selected_item is not None
+
+    received: list[Any] = []
+    panel.navigate_requested.connect(received.append)
+    picker.go.click()
+    assert [t.key for t in received] == ["k1"]
+
+    # A click on a dot picks it in the list
+    mine = next(d.data(0) for d in panel.view.dots if d.data(0) != "k1")
+    panel.view.dot_clicked.emit(mine)
+    assert panel.selected == mine and picker.key == mine
+    assert picker.list.currentItem().data(Qt.ItemDataRole.UserRole) == mine
+
+    # The navigation line, the target ring and the route from you
+    panel.set_position(_live("pyro1", R_PYRO1, 0, 0))
+    stops: list[bool] = []
+    panel.stop_requested.connect(lambda: stops.append(True))
+    panel.show_navigation("k1", "Gold · 1 rock · Pyro I")
+    assert panel.nav_row.isVisibleTo(panel)
+    assert panel.nav_text.text().startswith("Navigating to Gold · 1 rock · Pyro I: no position")
+    assert panel.view.target_item is not None and panel.view.route_item is not None
+    panel.stop_button.click()
+    assert stops == [True]
+    panel.show_navigation(None)
+    assert not panel.nav_row.isVisibleTo(panel) and panel.view.target_item is None
+
+
+def test_the_old_scans_filter_narrows_the_map(
+    qtbot: Any, db: Database, scans: dict[str, str]
+) -> None:
+    panel, _ = _panel(qtbot, db, analyst=True)
+    search = panel.picker.search
+    assert panel.body == "pyro1" and len(panel.view.dots) == 2
+    shale = next(d for d in panel.view.dots if "Shale" in d.toolTip()).brush().color().name()
+
+    search.setText("shale")
+    assert [d.toolTip().split("<br>")[0] for d in panel.view.dots] == ["<b>Shale</b>"]
+    assert panel.view.dots[0].brush().color().name() == shale  # colours stay put
+    assert [c.text() for c in panel.chip_group.buttons()] == ["Pyro I  1"]
+    assert "Pyro I: 1 of 2 clusters match the filter" in panel.summary.text()
+    assert "Shale (1)" in panel.legend.text() and "Granite" not in panel.legend.text()
+
+    search.setText("iron")  # nothing on Pyro I: the map goes where the matches are
+    assert panel.body == "stanton4a" and len(panel.view.dots) == 1
+    assert [c.text() for c in panel.chip_group.buttons()] == ["Calliope  1"]
+
+    search.clear()
+    assert panel.body == "stanton4a"
+    assert [c.text() for c in panel.chip_group.buttons()] == ["Pyro I  2", "Calliope  1"]
+    panel.pick("pyro1")
+    assert len(panel.view.dots) == 2 and "match the filter" not in panel.summary.text()
+
+
+def test_members_have_no_filter(qtbot: Any, db: Database, scans: dict[str, str]) -> None:
+    panel, _ = _panel(qtbot, db, analyst=False)
+    panel.picker.search.setText("shale")  # the list is hidden, and so is its filter
+    assert len(panel.view.dots) == 2
+
+
+def _move(panel: MapPanel, at: QPoint, buttons: Qt.MouseButton = Qt.MouseButton.NoButton) -> None:
+    viewport = panel.view.viewport()
+    QApplication.sendEvent(
+        viewport,
+        QMouseEvent(
+            QEvent.Type.MouseMove, QPointF(at), QPointF(viewport.mapToGlobal(at)),
+            Qt.MouseButton.NoButton, buttons, Qt.KeyboardModifier.NoModifier,
+        ),
+    )  # fmt: skip
+
+
+def test_tooltips_show_at_once_without_the_focus(
+    qtbot: Any, db: Database, scans: dict[str, str]
+) -> None:
+    """Qt's own tooltips wait 0.7 s and need the active window: with the game in front, the
+    map showed none."""
+    panel, _ = _panel(qtbot, db, analyst=True)
+    panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    panel.resize(1200, 800)
+    panel.show()
+    view = panel.view
+    effects = (Qt.UIEffect.UI_FadeTooltip, Qt.UIEffect.UI_AnimateTooltip)
+    was = [QApplication.isEffectEnabled(e) for e in effects]
+    for effect in effects:  # shown at once, not faded in by a timer
+        QApplication.setEffectEnabled(effect, False)
+    try:
+        panel.pick("stanton2b")
+        marker = next(m for m in view.qt_items if "<b>Kudre Ore</b>" in m.toolTip())
+        at = view.mapFromScene(marker.pos())
+        _move(panel, at + QPoint(2, 1))  # a few pixels off still counts
+        assert QToolTip.isVisible() and "Kudre Ore" in QToolTip.text()
+
+        empty = view.mapFromScene(*scene_pos(87, -170))
+        assert view.tip_at(empty) == ""
+        _move(panel, empty)
+        qtbot.waitUntil(lambda: not QToolTip.isVisible(), timeout=2000)  # Qt hides after 0.3 s
+        _move(panel, at, buttons=Qt.MouseButton.LeftButton)  # dragging the map
+        assert not QToolTip.isVisible()
+
+        # A dot inside the picked cluster's ring: the dot's tooltip, and the ring's line
+        panel.pick("pyro1")
+        dot = next(d for d in view.dots if "Shale" in d.toolTip())
+        panel.picker.select(dot.data(0))
+        panel._target_picked(dot.data(0))
+        at = view.mapFromScene(dot.pos())
+        _move(panel, at)
+        assert "<b>Shale</b>" in QToolTip.text() and "Picked in the list" in QToolTip.text()
+        # Qt's own late tooltip event shows the same
+        QToolTip.hideText()
+        QApplication.sendEvent(
+            view.viewport(), QHelpEvent(QEvent.Type.ToolTip, at, view.viewport().mapToGlobal(at))
+        )
+        assert "<b>Shale</b>" in QToolTip.text() and "Picked in the list" in QToolTip.text()
+    finally:
+        QToolTip.hideText()
+        for effect, on in zip(effects, was, strict=True):
+            QApplication.setEffectEnabled(effect, on)
+
+
+def _drag(panel: MapPanel, start: QPoint, end: QPoint) -> None:
+    """Drags the map with the left button, in a few steps."""
+    viewport = panel.view.viewport()
+
+    def send(kind: QEvent.Type, at: QPoint, button: Qt.MouseButton, held: Qt.MouseButton) -> None:
+        QApplication.sendEvent(
+            viewport,
+            QMouseEvent(kind, QPointF(at), QPointF(viewport.mapToGlobal(at)), button, held,
+                        Qt.KeyboardModifier.NoModifier),
+        )  # fmt: skip
+
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    send(QEvent.Type.MouseButtonPress, start, left, left)
+    for i in range(1, 5):
+        send(QEvent.Type.MouseMove, start + (end - start) * (i / 4), none, left)
+    send(QEvent.Type.MouseButtonRelease, end, left, none)
+
+
+def test_the_map_wraps_round_in_longitude(qtbot: Any, db: Database, scans: dict[str, str]) -> None:
+    from scanlake_desktop.ui.map_panel import WORLD, Echo
+
+    panel, _ = _panel(qtbot, db, analyst=False)
+    panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    panel.resize(1200, 800)
+    panel.show()
+    panel.pick("pyro1")
+    view = panel.view
+    px = 1 / view.transform().m11()  # scene units per pixel
+    assert abs(view.middle() - WORLD / 2) < 2 * px  # 0° in the middle
+    echoes = [item for item in view.scene().items() if isinstance(item, Echo)]
+    assert sum(echo.source in view.dots for echo in echoes) == 2 * len(view.dots)
+
+    # Dragged 700 px to the left: past 180°, and back in at −180° (a turn back, the same view)
+    _drag(panel, QPoint(1000, 300), QPoint(300, 300))
+    turned = WORLD / 2 + 700 * px - WORLD
+    assert abs(view.middle() - turned) < 2 * px
+
+    # The dot at 90°E now shows to the left of −180°, on the echo: it answers there all the same
+    dot = next(d for d in view.dots if "Granite" in d.toolTip())
+    at = view.mapFromScene(dot.pos() - QPointF(WORLD, 0))
+    assert view.viewport().rect().contains(at)
+    assert view.dot_at(at) == dot.data(0)
+    assert "<b>Granite</b>" in view.tip_at(at)
+
+    panel.resize(1100, 800)  # the whole map stays turned
+    QApplication.processEvents()
+    assert abs(view.middle() - turned) < 2 * px
+    QApplication.sendEvent(
+        view.viewport(),
+        QMouseEvent(QEvent.Type.MouseButtonDblClick, QPointF(500, 300),
+                    QPointF(view.viewport().mapToGlobal(QPoint(500, 300))),
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier),
+    )  # fmt: skip
+    assert abs(view.middle() - WORLD / 2) < 2 * px  # a double click: 0° in the middle again
+
+
+def test_navigation_text_from_a_fix() -> None:
+    from scanlake_core.domain.navigation import NavFix, NavFrame
+    from scanlake_core.domain.scan_targets import scan_targets
+
+    (target,) = scan_targets([ScanPosition("u", "k", "pyro1", R_PYRO1, 0, 0, zone_index=1)])
+    text = MapPanel._fix_text
+    assert "no zone in common" in text(NavFix(target.summary, age=0.5))
+    frame = NavFrame("pyro1", (R_PYRO1, 0, 1200), (R_PYRO1, 0, 0))
+    fix = NavFix(target.summary, frame=frame, closing_speed=100.0, age=0.5)
+    assert text(fix) == " · 1.20 km · ▼ 100 m/s closing · ETA 0:12"
+
+
+def test_route_goes_the_short_way_round() -> None:
+    from scanlake_desktop.ui.map_panel import route_path
+
+    def points(path: Any) -> list[tuple[float, float]]:
+        return [(round(path.elementAt(i).x, 1), round(path.elementAt(i).y, 1))
+                for i in range(path.elementCount())]  # fmt: skip
+
+    assert points(route_path(scene_pos(0, -10), scene_pos(0, 10))) == [(1700, 900), (1900, 900)]
+    # From 170°W to 170°E: out at the left edge, back in at the right one
+    across = points(route_path(scene_pos(10, -170), scene_pos(-10, 170)))
+    assert across == [(100, 800), (0, 900), (3600, 900), (3500, 1000)]

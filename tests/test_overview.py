@@ -534,3 +534,79 @@ def test_app_navigates_to_a_cluster(qtbot: Any, app_env: Path) -> None:
         assert app.nav is None and overview.cards == {}
     finally:
         app.stop()
+
+
+def test_app_navigates_to_an_old_scan_from_the_map(qtbot: Any, app_env: Path) -> None:
+    from scanlake_core.domain.planet_map import ScanPosition
+    from scanlake_core.domain.scan_targets import scan_targets
+    from scanlake_desktop.auth.client import Me
+
+    app = _start_app(app_env)
+    qtbot.addWidget(app.window)
+    try:
+        overview, map_panel = app.window.overview, app.window.map
+        (old,) = scan_targets(
+            [ScanPosition("u1", "old", FIELD, 1000.0, 0, 0, "Gold", zone_index=1)]
+        )
+
+        # A member cannot (the panel offers no list to them either)
+        app.navigate_to_scan(old)
+        assert app.nav is None
+
+        app.account.me = Me("1", "miner", "", "", None, (), "", "", "analyst", True)
+        app._show_account()
+        map_panel.navigate_requested.emit(old)
+        assert app.nav is not None and app.nav_old is old
+        assert overview.target.text() == "Old scan: Gold · 1 rock · " + FIELD
+        assert map_panel.nav_row.isVisibleTo(map_panel)
+
+        now = time.time()
+        app.on_live(_live(_in_field(1000, 300, 400, cam_dir=(0, 0, 0)), now))
+        assert overview.distance.text() == "500 m"
+        assert "500 m" in map_panel.nav_text.text()
+        assert map_panel.you.text() == f"You: in {FIELD} (not a planet or moon)"
+
+        # The session's clusters change: the old scan stays the target
+        app.start_session()
+        app._refresh_session()
+        assert app.nav is not None and overview.target_id == "old"
+
+        # Clicking a session cluster takes over; Stop on the map ends it all
+        app.navigate_to_scan(old)
+        map_panel.stop_button.click()
+        assert app.nav is None and app.nav_old is None and overview.target_id is None
+        assert not map_panel.nav_row.isVisibleTo(map_panel)
+
+        # Losing the role ends navigation to an old scan
+        app.navigate_to_scan(old)
+        app.account.me = None
+        app._show_account()
+        assert app.nav is None and overview.target.text() == "No target"
+    finally:
+        app.stop()
+
+
+def test_overview_navigates_to_a_target_without_a_card(qtbot: Any) -> None:
+    from scanlake_desktop.ui.overview_panel import OverviewPanel
+
+    panel = OverviewPanel()
+    qtbot.addWidget(panel)
+    panel.show_clusters(_summaries())
+    old = replace(_summaries()[0], cluster_id="old", number=0)
+    panel.set_external_target(old, "Gold · 2 rocks · Pyro I")
+    assert (panel.target_id, panel.target.text()) == ("old", "Old scan: Gold · 2 rocks · Pyro I")
+    assert panel.stop.isEnabled() and not any(c.is_target for c in panel.cards.values())
+
+    panel.show_clusters(_summaries())  # the cards change: it stays
+    assert panel.target_id == "old"
+
+    selected: list[str] = []
+    panel.target_selected.connect(selected.append)
+    panel.click("a")  # a card takes over
+    assert selected == ["a"] and panel.external is None and panel.target.text().startswith("#1")
+
+    panel.set_external_target(old, "Gold · 2 rocks · Pyro I")
+    cleared: list[bool] = []
+    panel.target_cleared.connect(lambda: cleared.append(True))
+    panel.stop.click()
+    assert cleared == [True] and panel.target_id is None and panel.external is None

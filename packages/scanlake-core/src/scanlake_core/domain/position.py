@@ -48,6 +48,26 @@ def is_system_zone(zone: str) -> bool:
     return zone.startswith(_SYSTEM_ZONES)
 
 
+# Misreads the text reader is known to make in zone names, and what the game wrote
+_ZONE_MISREADS = (
+    (re.compile(r"^[o0]{2}c_"), "ooc_"),  # OOC_Stanton_4a_Calliope read as 00C_…
+    (re.compile(r"sta.ton"), "stanton"),  # … and as Stabton, Stapton, Stagton
+    (re.compile(r"^ab_mi.e_"), "ab_mine_"),  # ab_mine_… read as ab_mibe_, ab_mipe_
+)
+
+
+def zone_key(zone: str) -> str:
+    """A zone name with the reader's known misreads undone, for comparing two reads of it.
+
+    Lower case, an unreadable glyph ("?") as the underscore it usually is, and the misreads in
+    `_ZONE_MISREADS`; a scan's zone can then be matched with the live one read another day.
+    """
+    key = zone.strip().lower().replace(UNKNOWN_GLYPH, "_")
+    for pattern, fixed in _ZONE_MISREADS:
+        key = pattern.sub(fixed, key)
+    return key
+
+
 @dataclass(frozen=True)
 class ZonePosition:
     index: int  # 0-based position of the Zone line in the debug text, top first

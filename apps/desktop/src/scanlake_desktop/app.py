@@ -24,6 +24,7 @@ from scanlake_core.domain.navigation import (
     summarize_clusters,
 )
 from scanlake_core.domain.position import Position
+from scanlake_core.domain.scan_targets import ScanTarget, target_label
 from scanlake_core.format import Coverage, ParquetFormat, coverage, parse_format
 from scanlake_core.geometry import Rect
 from scanlake_core.recognition import RoiReading
@@ -48,6 +49,7 @@ from scanlake_desktop.ui.game_overlay import GameOverlay, Staged
 from scanlake_desktop.ui.main_window import MainWindow
 from scanlake_desktop.ui.nav_calibration import CalibrationDialog
 from scanlake_desktop.ui.nav_overlay import NavOverlay
+from scanlake_desktop.ui.overview_panel import target_label as target_label_of
 from scanlake_desktop.ui.settings_dialog import SettingsDialog
 from scanlake_desktop.ui.style import ERROR
 from scanlake_desktop.upload.upload_worker import UploadWorker
@@ -124,6 +126,9 @@ class DesktopApp(QObject):
         # the other members'
         self.clusters: list[ClusterSummary] = []
         self.nav: NavTracker | None = None  # the cluster being navigated to
+        # What is navigated to is an old scan picked on the Map tab (not one of the Overview's
+        # clusters), and its heading there
+        self.nav_old: ScanTarget | None = None
         self.nav_position_t = 0.0  # the live position the Overview last saw
         self.camera_frames = CameraFrames()  # which frame CamDir is in, per zone (this run)
         self.calibration: CalibrationDialog | None = None  # open compass calibration
@@ -346,6 +351,8 @@ class DesktopApp(QObject):
         w.overview.target_cleared.connect(self.stop_navigation)
         w.overview.calibrate_clicked.connect(self.open_calibration)
         w.overview.debug_toggled.connect(self._nav_debug)
+        w.map.navigate_requested.connect(self.navigate_to_scan)
+        w.map.stop_requested.connect(self.stop_navigation)
         w.session_bar.set_ship(self.settings.ship)
         w.session_bar.set_location(
             self.settings.system, self.settings.gravity_well, self.settings.region
@@ -832,7 +839,10 @@ class DesktopApp(QObject):
         else:
             text = "Log in with Discord"
         self.window.session_bar.account.setText(text)
-        self.map_controller.set_analyst(me is not None and me.is_analyst)
+        analyst = me is not None and me.is_analyst
+        self.map_controller.set_analyst(analyst)
+        if not analyst and self.nav_old is not None:
+            self.stop_navigation()  # old scans are for Analysts
         if not self.settings.user_name:
             self.crew.set_profile()  # the others see the Discord name then
 
@@ -968,7 +978,7 @@ class DesktopApp(QObject):
         overview = self.window.overview
         cards = self.crew.cards()
         by_id = {card.cluster_id: card.summary for card in cards}
-        if self.nav is not None:
+        if self.nav is not None and self.nav_old is None:
             summary = by_id.get(self.nav.target.cluster_id)
             if summary is None or not summary.has_position:
                 self.stop_navigation()
@@ -977,7 +987,7 @@ class DesktopApp(QObject):
                 self.nav.target = summary  # new scans move its centre
         self.clusters = [card.summary for card in cards]
         overview.show_clusters(cards)  # clears a target that is gone (-> stop)
-        if self.nav is not None:
+        if self.nav is not None and self.nav_old is None:
             overview.set_target(self.nav.target.cluster_id)
         state = self.last_state
         overview.update_position(state.position if state else None)
@@ -1017,16 +1027,38 @@ class DesktopApp(QObject):
         if summary is None or not summary.has_position:
             return
         self.nav = NavTracker(summary, self.convention, self.camera_frames)
+        self.nav_old = None
         self.window.overview.set_target(cluster_id)
+        self.window.map.show_navigation(cluster_id, target_label_of(summary))
         self.crew.set_target(cluster_id)  # the others see who is on the way
         self._update_navigation(*self._latest_position())
         self.worker.configure(self._worker_config())
+
+    def navigate_to_scan(self, target: ScanTarget) -> None:
+        """An Analyst picked an old scan on the Map tab: steer to it as to a cluster."""
+        me = self.account.me
+        if me is None or not me.is_analyst or not target.summary.has_position:
+            return
+        if any(s.cluster_id == target.key for s in self.clusters):
+            self.navigate_to(target.key)  # one of this session's: its card knows it best
+            return
+        label = target_label(target)
+        self.nav = NavTracker(target.summary, self.convention, self.camera_frames)
+        self.nav_old = target
+        self.window.overview.set_external_target(target.summary, label)
+        self.window.map.show_navigation(target.key, label)
+        self.crew.set_target(None)  # the others have no card for it
+        self._update_navigation(*self._latest_position())
+        self.worker.configure(self._worker_config())
+        self.window.flash(f"Navigating to {label}: see the Overview and the in-game compass")
 
     def stop_navigation(self) -> None:
         if self.nav is None:
             return
         self.nav = None
+        self.nav_old = None
         self.window.overview.set_target(None)
+        self.window.map.show_navigation(None)
         self.crew.set_target(None)
         self.nav_overlay.show_fix(None)
         self.worker.configure(self._worker_config())
@@ -1037,6 +1069,7 @@ class DesktopApp(QObject):
         if position_t > self.nav_position_t:
             self.nav_position_t = position_t
             self.window.overview.update_position(position)
+            self.window.map.set_position(position)
             if self.calibration is not None:
                 self.calibration.add(position, position_t)
             if position is not None:
@@ -1047,6 +1080,12 @@ class DesktopApp(QObject):
             fix = self.nav.update(position, position_t, time.time())
             self.window.overview.show_fix(fix)
             self.nav_overlay.show_fix(fix)
+            label = (
+                target_label(self.nav_old)
+                if self.nav_old is not None
+                else target_label_of(self.nav.target)
+            )
+            self.window.map.show_navigation(self.nav.target.cluster_id, label, fix)
 
     def _nav_debug(self, on: bool) -> None:
         self.settings.nav_debug = on
