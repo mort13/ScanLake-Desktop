@@ -206,11 +206,14 @@ class DesktopApp(QObject):
             self._crew_identity,
             self._crew_profile,
             f"ScanLakeDesktop/{self.version}",
+            share_position=self.settings.crew_share_position,
         )
         self.crew.changed.connect(self._show_clusters)
+        self.crew.positions_changed.connect(self._show_crew_positions)
         self.crew.notice.connect(self._crew_notice)
         self.crew.ended.connect(lambda why: self.window.flash(why, 15000))
         self.window.crew.set_profile(*self._crew_profile())
+        self.window.crew.set_share_position(self.settings.crew_share_position)
 
         self.tray = self._make_tray()
         self._apply_ship()
@@ -343,6 +346,7 @@ class DesktopApp(QObject):
         w.crew.join_clicked.connect(self.join_session)
         w.crew.leave_clicked.connect(self.leave_shared)
         w.crew.profile_changed.connect(self._crew_profile_changed)
+        w.crew.share_position_changed.connect(self._crew_share_position)
         w.overview.status_changed.connect(self._set_cluster_status)
         w.form.changed.connect(self._revalidate)
         w.scans.edit_requested.connect(self.edit_capture)
@@ -642,6 +646,11 @@ class DesktopApp(QObject):
         s.crew_roles, s.crew_ship, s.crew_group = list(roles), ship, group
         save_settings(s)
         self.crew.set_profile()
+
+    def _crew_share_position(self, on: bool) -> None:
+        self.settings.crew_share_position = on
+        save_settings(self.settings)
+        self.crew.set_share_position(on)
 
     def _crew_notice(self, text: str, urgent: bool) -> None:
         self.window.flash(text, 15000 if urgent else 8000)
@@ -1021,6 +1030,19 @@ class DesktopApp(QObject):
             can_invite=True,
             enabled=crew.enabled,
         )
+        self._show_crew_positions()
+
+    def _show_crew_positions(self) -> None:
+        """Where the other members' ships are: on the Map tab and in the Crew tab."""
+        if self.stopped:
+            return
+        spots = self.crew.spots()
+        self.window.map.set_crew(spots)
+        room = self.crew.room
+        where = {spot.user_id: spot.where for spot in spots}
+        if room is not None:
+            where[room.you] = "shared" if self.crew.share_position else "not shared"
+        self.window.crew.set_where(where)
 
     def navigate_to(self, cluster_id: str) -> None:
         summary = next((s for s in self.clusters if s.cluster_id == cluster_id), None)
@@ -1070,6 +1092,7 @@ class DesktopApp(QObject):
             self.nav_position_t = position_t
             self.window.overview.update_position(position)
             self.window.map.set_position(position)
+            self.crew.publish_position(position)  # the others' maps, if shared
             if self.calibration is not None:
                 self.calibration.add(position, position_t)
             if position is not None:

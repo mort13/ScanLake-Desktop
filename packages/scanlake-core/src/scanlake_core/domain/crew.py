@@ -2,20 +2,25 @@
 
 Every member keeps their own scans and clusters and publishes one summary per cluster to the
 session's room (ScanLake Crew). The room relays them and holds each cluster's status and who
-is heading where. This module is the client's picture of the room (`RoomState`), the wire
-form of a cluster, and the cards the Overview shows (own and other members' clusters, in the
-order need help, on the way, open, done; newest scan first).
+is heading where; a member who shares their location also sends where their ship is, which
+the room keeps only while they are connected. This module is the client's picture of the room
+(`RoomState`), the wire form of a cluster and of a ship position, the cards the Overview shows
+(own and other members' clusters, in the order need help, on the way, open, done; newest scan
+first) and where the other members are (`crew_spots`).
 
 Wire protocol: `ScanLake Crew/shared/protocol.ts`. No Qt, no I/O.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from scanlake_core.domain.navigation import ClusterSummary
+from scanlake_core.domain.planet_map import LatLon, where
+from scanlake_core.domain.position import Position
 
 PROTOCOL_VERSION = 1
 
@@ -33,9 +38,12 @@ ROLES: dict[str, str] = {
 }
 
 NAME_MAX = 40  # the room's limit for a name, ship or crew
+ZONE_MAX = 100  # ... for a zone name
+POSITION_ZONES = 4  # ... for the zone frames of a ship position
 YOU = "You"
 
 Wire = dict[str, Any]
+Vec = tuple[float, float, float]
 
 
 @dataclass(frozen=True)
@@ -127,14 +135,17 @@ def _number(value: object) -> float:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
-def summary_from_wire(wire: Mapping[str, Any], owner: str = "") -> ClusterSummary:
-    """Another member's cluster as a `ClusterSummary`, which the navigation takes as it is."""
-    centres: dict[str, tuple[float, float, float]] = {}
-    raw = wire.get("centres")
+def _centres(raw: object) -> dict[str, Vec]:
+    centres: dict[str, Vec] = {}
     if isinstance(raw, Mapping):
         for zone, value in raw.items():
             if isinstance(zone, str) and isinstance(value, Sequence) and len(value) == 3:
                 centres[zone] = (_number(value[0]), _number(value[1]), _number(value[2]))
+    return centres
+
+
+def summary_from_wire(wire: Mapping[str, Any], owner: str = "") -> ClusterSummary:
+    """Another member's cluster as a `ClusterSummary`, which the navigation takes as it is."""
     return ClusterSummary(
         cluster_id=_text(wire.get("clusterId")),
         number=int(_number(wire.get("number"))),
@@ -142,7 +153,7 @@ def summary_from_wire(wire: Mapping[str, Any], owner: str = "") -> ClusterSummar
         rocks=int(_number(wire.get("rocks"))),
         total_scu=_number(wire.get("totalScu")),
         local_zone=_text(wire.get("localZone")),
-        centres=centres,
+        centres=_centres(wire.get("centres")),
         first_scan=_text(wire.get("firstScan")),
         last_scan=_text(wire.get("lastScan")),
         owner=owner,
@@ -160,6 +171,66 @@ def diff_clusters(
             upsert.append(wire)
     mine = {s.cluster_id for s in own}
     return upsert, [cluster_id for cluster_id in sent if cluster_id not in mine]
+
+
+def position_to_wire(position: Position) -> Wire | None:
+    """What is published about the own ship: the local zone and the frames outside it, to the
+    metre; None when there is nothing the room takes (only the ship's own frame was read)."""
+    centres: dict[str, list[int]] = {}
+    for frame in position.frames:
+        zone = frame.zone.strip()
+        if not zone or len(zone) > ZONE_MAX or not zone.isprintable():
+            if not centres:
+                return None  # the local zone itself: nothing to place the others by
+            continue
+        if zone not in centres:
+            centres[zone] = [round(frame.x), round(frame.y), round(frame.z)]
+        if len(centres) == POSITION_ZONES:
+            break
+    if not centres:
+        return None
+    return {"localZone": next(iter(centres)), "centres": centres}
+
+
+def position_moved(
+    before: Mapping[str, Any] | None, after: Mapping[str, Any], metres: float
+) -> bool:
+    """Whether a ship moved at least `metres` (or to another local zone) between two wires."""
+    if before is None or before.get("localZone") != after.get("localZone"):
+        return True
+    zone = after["localZone"]
+    return math.dist(before["centres"][zone], after["centres"][zone]) >= metres
+
+
+@dataclass(frozen=True)
+class MemberPosition:
+    """Where a member's ship is, as the room relayed it."""
+
+    local_zone: str
+    centres: dict[str, Vec]  # always has the local zone
+    at_ms: float  # the room's clock when it got it
+
+
+def _position(wire: Mapping[str, Any]) -> tuple[str, MemberPosition] | None:
+    user_id = _text(wire.get("userId"))
+    local_zone = _text(wire.get("localZone"))
+    centres = _centres(wire.get("centres"))
+    if not user_id or local_zone not in centres:
+        return None
+    return user_id, MemberPosition(local_zone, centres, _number(wire.get("at")))
+
+
+@dataclass(frozen=True)
+class CrewSpot:
+    """Where another member's ship is, for the Map and Crew tabs."""
+
+    user_id: str
+    name: str
+    ship: str
+    where: str  # "Daymar · 12.34°, 56.78°", "in open space, not near a planet or moon", …
+    body: str | None  # a planet or moon, else None
+    at: LatLon | None  # on that body
+    read_at: float  # when the room got it, as time.time() on this PC
 
 
 def _member(wire: Mapping[str, Any]) -> Member:
@@ -187,6 +258,7 @@ class RoomState:
     members: dict[str, Member] = field(default_factory=dict)
     clusters: dict[str, Wire] = field(default_factory=dict)  # every cluster, own ones too
     enroute: dict[str, str] = field(default_factory=dict)  # user id -> cluster id
+    positions: dict[str, MemberPosition] = field(default_factory=dict)  # the others' ships
     server_now_ms: float = 0.0  # the room's clock at the last snapshot
 
     def name(self, user_id: str) -> str:
@@ -223,6 +295,9 @@ class RoomState:
                 _text(e.get("userId")): _text(e.get("clusterId"))
                 for e in message.get("enroute") or []
             }
+            self.positions = {}
+            for wire in message.get("positions") or []:  # none from an older room
+                self._take_position(wire)
         elif kind == "member":
             member = _member(message.get("member") or {})
             if member.user_id:
@@ -235,6 +310,11 @@ class RoomState:
                 self.members[user_id] = replace(member, online=online)
             if not online:
                 self.enroute.pop(user_id, None)
+                self.positions.pop(user_id, None)
+        elif kind == "position":
+            self._take_position(message.get("position"))
+        elif kind == "position_cleared":
+            self.positions.pop(_text(message.get("userId")), None)
         elif kind == "cluster":
             cluster = dict(message.get("cluster") or {})
             if cluster.get("clusterId"):
@@ -256,6 +336,35 @@ class RoomState:
                 self.enroute[user_id] = cluster_id
             else:
                 self.enroute.pop(user_id, None)
+
+    def _take_position(self, wire: object) -> None:
+        """Another member's position (the own one is known here first hand)."""
+        found = _position(wire) if isinstance(wire, Mapping) else None
+        if found is not None and found[0] != self.you:
+            self.positions[found[0]] = found[1]
+
+
+def crew_spots(room: RoomState, clock_offset_ms: float = 0.0) -> list[CrewSpot]:
+    """Where the other online members' ships are, in joining order. `clock_offset_ms` is the
+    room's clock minus this PC's (`time.time()`), to tell the positions' times on this PC."""
+    spots = []
+    for user_id, member in room.members.items():
+        position = room.positions.get(user_id)
+        if position is None or user_id == room.you or not member.online:
+            continue
+        text, body, at = where(position.local_zone, *position.centres[position.local_zone])
+        spots.append(
+            CrewSpot(
+                user_id=user_id,
+                name=member.name or "Someone",
+                ship=member.ship,
+                where=text,
+                body=body,
+                at=at,
+                read_at=(position.at_ms - clock_offset_ms) / 1000.0,
+            )
+        )
+    return spots
 
 
 def build_cards(

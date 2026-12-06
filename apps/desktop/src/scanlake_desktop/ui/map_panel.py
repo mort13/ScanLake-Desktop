@@ -1,7 +1,9 @@
 """The Map tab: scan clusters on planets and moons, on VerseGuide's planet textures, and you.
 
 Everyone sees the scans of this PC and their own live position: a diamond on the planet or
-moon they are on (the map follows them there), else a line saying where they are. Analysts (a
+moon they are on (the map follows them there), else a line saying where they are. In a shared
+session the other members who share their location show as open diamonds with their names,
+and a line says where each of them is (a click there shows their planet or moon). Analysts (a
 role the admins give in the Dashboard; admins are Analysts too) also get everyone's uploads,
 loaded when they log in, the planet textures, and the list of old scans: pick one (or click its
 dot) and Navigate, and the Overview's navigation and the in-game compass steer to it. The
@@ -28,6 +30,8 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QT
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QFont,
+    QFontMetricsF,
     QMouseEvent,
     QPainter,
     QPainterPath,
@@ -63,22 +67,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from scanlake_core.domain.crew import CrewSpot
 from scanlake_core.domain.navigation import NavFix
 from scanlake_core.domain.planet_map import (
     BODIES,
+    LatLon,
     MapPoint,
     QuantumMarker,
     ScanPosition,
     body_choices,
-    body_of,
     cluster_points,
-    lat_lon,
     marker_size,
     merge_scans,
     quantum_markers,
     quantum_markers_build,
+    where,
 )
-from scanlake_core.domain.position import Position, is_system_zone
+from scanlake_core.domain.position import Position
 from scanlake_core.domain.scan_targets import ScanTarget, matches, scan_targets
 from scanlake_desktop.ui import style
 from scanlake_desktop.ui.flow_layout import FlowArea
@@ -104,8 +109,8 @@ QT_MARKER_COLOR = "#ffe9b8"  # pale amber, as on the Dashboard; "you" is the cya
 CLICK_SLOP = 4  # px a press may move and still count as a click on a dot (not a drag)
 TIP_SLOP = 3  # px around the pointer in which a dot or a marker shows its tooltip
 PICKER_WIDTH = 280  # px: the old-scan list's entries fit on two lines
-
-LatLon = tuple[float, float]
+# A member's position comes at least once a minute while it is read: older, it is dimmed
+CREW_STALE_S = 90.0
 
 
 def scene_pos(lat: float, lon: float) -> tuple[float, float]:
@@ -130,6 +135,21 @@ def point_tooltip(p: MapPoint) -> str:
     ]
     if where:
         lines.append(html.escape(where))
+    return "<br>".join(lines)
+
+
+def format_age(seconds: float) -> str:
+    return f"{seconds:.0f} s" if seconds < 60 else f"{seconds / 60:.0f} min"
+
+
+def crew_tooltip(spot: CrewSpot, age: float) -> str:
+    """A member's ship on the map; names come from the network: escaped."""
+    lines = [f"<b>{html.escape(spot.name)}</b>"]
+    if spot.ship:
+        lines.append(html.escape(spot.ship))
+    lines.append(html.escape(spot.where))
+    if age > CREW_STALE_S:
+        lines.append(f"position {format_age(age)} old")
     return "<br>".join(lines)
 
 
@@ -163,15 +183,8 @@ def where_text(position: Position) -> tuple[str, LatLon | None, str | None]:
     if not frames:
         return "only your ship's own frame was read", None, None
     local = frames[0]
-    body = body_of(local.zone)
-    if body is not None:
-        found = lat_lon(local.x, local.y, local.z)
-        if found is not None:
-            lat, lon, _ = found
-            return f"{BODIES[body]} · {lat:.2f}°, {lon:.2f}°", (lat, lon), body
-    if is_system_zone(local.zone):
-        return "in open space, not near a planet or moon", None, None
-    return f"in {local.zone} (not a planet or moon)", None, None
+    text, body, at = where(local.zone, local.x, local.y, local.z)
+    return text, at, body
 
 
 def _set_role(label: QLabel, role: str) -> None:
@@ -219,6 +232,41 @@ class Echo(QGraphicsItem):
         self.source.paint(painter, option, widget)
 
 
+class NameTag(QGraphicsItem):
+    """A member's name beside their diamond: plain text on a dark tag, readable on any texture.
+    It paints itself whole, so its echoes (which call `paint`) show it too."""
+
+    PAD = 3.0
+
+    def __init__(self, name: str, color: QColor, dx: float) -> None:
+        super().__init__()
+        self.name = name  # drawn as plain text: it is someone's own
+        self.color = color
+        self.font = QFont()
+        metrics = QFontMetricsF(self.font)
+        width = metrics.horizontalAdvance(name) + 2 * self.PAD
+        height = metrics.height() + self.PAD
+        self._rect = QRectF(dx, -height / 2, width, height)
+
+    def boundingRect(self) -> QRectF:  # noqa: N802
+        return self._rect
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionGraphicsItem,
+        widget: QWidget | None = None,
+    ) -> None:
+        tag = QColor(style.BG)
+        tag.setAlpha(210)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(tag)
+        painter.drawRoundedRect(self._rect, 3, 3)
+        painter.setPen(self.color)
+        painter.setFont(self.font)
+        painter.drawText(self._rect, Qt.AlignmentFlag.AlignCenter, self.name)
+
+
 class MapView(QGraphicsView):
     """The map: a texture (or a dark field) with a 30° grid and one dot per cluster.
 
@@ -254,6 +302,7 @@ class MapView(QGraphicsView):
         self.texture_item: QGraphicsPixmapItem | None = None
         self.dots: list[QGraphicsEllipseItem] = []
         self.qt_items: list[QGraphicsPolygonItem] = []
+        self.crew_items: list[QGraphicsItem] = []  # the other members' diamonds and names
         self.me_item: QGraphicsPolygonItem | None = None
         self.target_item: QGraphicsEllipseItem | None = None
         self.selected_item: QGraphicsEllipseItem | None = None
@@ -382,6 +431,28 @@ class MapView(QGraphicsView):
             item.setToolTip(marker_tooltip(m))
             self._add(item)
             self.qt_items.append(item)
+
+    def set_crew(self, crew: Sequence[tuple[LatLon, str, str, bool]]) -> None:
+        """The other members' ships on this body, (lat/lon, name, tooltip, stale) each: an open
+        diamond with the name beside it, under you; a stale one dimmed."""
+        for item in self.crew_items:
+            self._remove(item)
+        self.crew_items = []
+        s = 8.0
+        for at, name, tip, stale in crew:
+            color = QColor(style.TEXT_SUBTLE if stale else style.CYAN)
+            diamond = QGraphicsPolygonItem(
+                QPolygonF([QPointF(0, -s), QPointF(s, 0), QPointF(0, s), QPointF(-s, 0)])
+            )
+            diamond.setBrush(QColor(style.BG))
+            diamond.setPen(QPen(color, 2.5))
+            for item in (diamond, NameTag(name, color, s + 4)):
+                item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+                item.setPos(*scene_pos(*at))
+                item.setZValue(5.5)
+                item.setToolTip(tip)
+                self._add(item)
+                self.crew_items.append(item)
 
     # -- you, the target, the picked cluster ------------------------------------------------
 
@@ -694,6 +765,8 @@ class MapPanel(QWidget):
         self._where = ""
         self._position_at = 0.0  # time.monotonic() of the newest position
         self.nav_key: str | None = None  # the cluster being navigated to
+        self.crew: list[CrewSpot] = []  # the other members' ships, in a shared session
+        self._crew_drawn: tuple[object, ...] = ()  # what the crew markers show, to redraw on change
 
         self.mine_button = QPushButton("Mine")
         self.everyone_button = QPushButton("Everyone")
@@ -735,6 +808,12 @@ class MapPanel(QWidget):
         self.you = QLabel()
         self.you.setWordWrap(True)
         self.you.setTextFormat(Qt.TextFormat.PlainText)
+        self.crew_line = QLabel()  # rich text: everything from the network is escaped
+        self.crew_line.setWordWrap(True)
+        self.crew_line.setTextFormat(Qt.TextFormat.RichText)
+        self.crew_line.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.crew_line.linkActivated.connect(self.pick)
+        self.crew_line.setVisible(False)
         self.nav_text = QLabel()
         self.nav_text.setWordWrap(True)
         self.nav_text.setTextFormat(Qt.TextFormat.PlainText)
@@ -777,12 +856,14 @@ class MapPanel(QWidget):
         box.addLayout(top)
         box.addWidget(self.summary)
         box.addWidget(self.you)
+        box.addWidget(self.crew_line)
         box.addWidget(self.nav_row)
         box.addWidget(self.split, 1)
         self._notice: tuple[str, bool] | None = None
         self.ages = QTimer(self)
         self.ages.setInterval(1000)
         self.ages.timeout.connect(self._show_you)
+        self.ages.timeout.connect(self._show_crew)  # dims a member whose position stopped
         self.ages.start()
         self._show_you()
         self.set_access(False)
@@ -866,6 +947,11 @@ class MapPanel(QWidget):
             self._draw_markers()
             self._show_legend()
         self._show_you()
+
+    def set_crew(self, spots: Sequence[CrewSpot]) -> None:
+        """Where the other members' ships are (empty: not shared, or no one shares theirs)."""
+        self.crew = list(spots)
+        self._show_crew()
 
     def show_navigation(self, key: str | None, label: str = "", fix: NavFix | None = None) -> None:
         """The navigation's target (None: none) and its latest fix, for the line above the map."""
@@ -997,6 +1083,8 @@ class MapPanel(QWidget):
         self.view.set_points(self._points(body), colors, ring_own=self.everyone)
         self.view.set_quantum_markers(self._quantum_markers())
         self._draw_markers()
+        self._crew_drawn = ()  # another body: draw its members
+        self._show_crew()
         self._show_legend()
         self._show_credit(texture, body)
 
@@ -1008,6 +1096,7 @@ class MapPanel(QWidget):
         points = self._points(self.body)
         counts = Counter(p.deposit or UNKNOWN_DEPOSIT for p in points)
         qt = len(self._quantum_markers())
+        crew = len(self._crew_here())
         qt_entry = (
             f'  <span style="color:{QT_MARKER_COLOR}">◆</span> quantum marker ({qt})' if qt else ""
         )
@@ -1024,6 +1113,7 @@ class MapPanel(QWidget):
             )
             + qt_entry
             + (f'  <span style="color:{style.CYAN}">◆</span> you' if self._me_here() else "")
+            + (f'  <span style="color:{style.CYAN}">◇</span> crew ({crew})' if crew else "")
         )
 
     def _show_credit(self, texture: QPixmap | None, body: str | None) -> None:
@@ -1065,6 +1155,55 @@ class MapPanel(QWidget):
 
     def _draw_markers(self) -> None:
         self.view.set_markers(self._me_here(), self._spot(self.nav_key), self._spot(self.selected))
+
+    def _crew_here(self) -> list[CrewSpot]:
+        return [s for s in self.crew if s.body == self.body and s.at is not None]
+
+    def _show_crew(self) -> None:
+        """The other members on this body's map and in the line above it; redrawn only when
+        what they show changed (a move, someone's position going stale, another body)."""
+        now = time.time()
+        here = self._crew_here()
+        drawn = tuple(
+            (s.user_id, s.name, s.ship, s.where, s.at, *self._staleness(now - s.read_at))
+            for s in self.crew
+        ) + (self.body,)
+        if drawn == self._crew_drawn:
+            return
+        self._crew_drawn = drawn
+        self.view.set_crew(
+            [
+                (s.at, s.name, crew_tooltip(s, now - s.read_at), now - s.read_at > CREW_STALE_S)
+                for s in here
+                if s.at is not None
+            ]
+        )
+        self._show_crew_line(now)
+        self._show_legend()
+
+    @staticmethod
+    def _staleness(age: float) -> tuple[bool, int]:
+        """What of a position's age shows: stale or not, and its minutes once stale."""
+        stale = age > CREW_STALE_S
+        return stale, int(age // 60) if stale else 0
+
+    def _show_crew_line(self, now: float) -> None:
+        """ "Crew: Alice · Daymar · 12.34°, 56.78° · Bob · in open space …"; a planet or moon
+        is a link that shows its map."""
+        if not self.crew:
+            self.crew_line.setVisible(False)
+            return
+        link = f"color:{style.CYAN}"
+        parts = []
+        for s in self.crew:
+            where = html.escape(s.where)
+            if s.body is not None and s.body != self.body:
+                where = f'<a href="{s.body}" style="{link}">{where}</a>'
+            age = now - s.read_at
+            old = f" (position {format_age(age)} old)" if age > CREW_STALE_S else ""
+            parts.append(f"<b>{html.escape(s.name)}</b>: {where}{old}")
+        self.crew_line.setText("Crew: " + " · ".join(parts))
+        self.crew_line.setVisible(True)
 
     def _target(self, key: str) -> ScanTarget | None:
         return next((t for t in self.targets if t.key == key), None)

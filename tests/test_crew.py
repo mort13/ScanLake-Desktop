@@ -28,8 +28,9 @@ from scanlake_core.domain.crew import (
     summary_from_wire,
 )
 from scanlake_core.domain.navigation import ClusterSummary, nav_frame
+from scanlake_core.domain.position import Position
 from scanlake_io import crew_client
-from tests.test_navigation import FIELD, _in_field
+from tests.test_navigation import FIELD, SHIP, SYSTEM, _in_field, _position
 
 CREW = "https://crew.test"
 CODE = "ab" * 32
@@ -199,6 +200,78 @@ def test_notices_say_who_did_what() -> None:
         "Bob left the session",
         False,
     )
+
+
+# -- ship positions -----------------------------------------------------------------------------
+
+DAYMAR = "OOC_Stanton_2b_Daymar"
+DAYMAR_Y = DAYMAR_Z = 208_600.0  # 45°N, 90°E on Daymar
+
+
+def _on_daymar(y: float = DAYMAR_Y, z: float = DAYMAR_Z) -> Position:
+    return _position((SHIP, -0.01, 9.72, 0.41), (DAYMAR, 0.0, y, z), ("Root", 1.5e10, 3.2e10, z))
+
+
+def _bob_on_daymar(at: float = 900, user_id: str = BOB) -> dict[str, Any]:
+    return {"userId": user_id, "localZone": DAYMAR, "at": at,
+            "centres": {DAYMAR: [0, DAYMAR_Y, DAYMAR_Z], "Root": [1.5e10, 3.2e10, 0]}}  # fmt: skip
+
+
+def _wire(position: Position) -> dict[str, Any]:
+    wire = crew.position_to_wire(position)
+    assert wire is not None
+    return wire
+
+
+def test_ship_position_over_the_wire() -> None:
+    wire = _wire(_on_daymar())
+    root = [15_000_000_000, 32_000_000_000, 208_600]
+    assert wire == {"localZone": DAYMAR, "centres": {DAYMAR: [0, 208_600, 208_600], "Root": root}}
+    assert json.loads(json.dumps(wire)) == wire
+
+    # Only the ship's own frame read (open space): nothing the room takes
+    assert crew.position_to_wire(_position((SHIP, -0.01, 9.72, 0.41))) is None
+    # At most four frames; an outer zone the room would refuse is left out, a local one says no
+    many = _position((FIELD, 5000, 2, 3), (SYSTEM, 4, 5, 6), ("Root\x07", 0, 0, 0),
+                     *((f"Root{i}", i, i, i) for i in range(4)))  # fmt: skip
+    assert list(_wire(many)["centres"]) == [FIELD, SYSTEM, "Root0", "Root1"]
+    assert crew.position_to_wire(_position(("x" * 101, 5000, 2, 3), ("Root", 1, 2, 3))) is None
+
+    # Moved far enough to send again?
+    near, far = _wire(_on_daymar(y=DAYMAR_Y + 40)), _wire(_on_daymar(y=DAYMAR_Y + 60))
+    assert not crew.position_moved(wire, near, 50) and crew.position_moved(wire, far, 50)
+    assert crew.position_moved(None, wire, 50)
+    assert crew.position_moved(_wire(_in_field(0, 0, 0)), wire, 50)
+
+
+def test_room_state_keeps_the_others_positions() -> None:
+    room = RoomState()
+    junk = {"userId": "cy", "localZone": "nowhere", "centres": {}}
+    room.apply({**_snapshot(), "positions": [_bob_on_daymar(), _bob_on_daymar(user_id=ME), junk]})
+    assert set(room.positions) == {BOB}  # your own is known first hand
+
+    # The room's clock runs 49 s behind this PC's (time.time() 50 s at its 1 s)
+    (spot,) = crew.crew_spots(room, clock_offset_ms=1_000 - 50_000)
+    assert (spot.user_id, spot.name, spot.body, spot.read_at) == (BOB, "Bob", "stanton2b", 49.9)
+    assert spot.where == "Daymar · 45.00°, 90.00°"
+    assert spot.at == pytest.approx((45.0, 90.0))
+
+    in_space = {"userId": BOB, "localZone": "Root", "centres": {"Root": [1, 2, 3]}, "at": 950}
+    room.apply({"t": "position", "position": in_space})
+    (spot,) = crew.crew_spots(room)
+    assert spot.where == "in open space, not near a planet or moon" and spot.body is None
+    room.apply({"t": "position", "position": _bob_on_daymar(user_id=ME)})  # ignored
+    room.apply({"t": "position", "position": "Daymar"})  # ignored
+    assert set(room.positions) == {BOB}
+
+    room.apply({"t": "position_cleared", "userId": BOB})
+    assert crew.crew_spots(room) == []
+    room.apply({"t": "position", "position": _bob_on_daymar()})
+    room.apply({"t": "presence", "userId": BOB, "online": False})
+    assert room.positions == {}
+
+    room.apply(_snapshot())  # a Crew server older than positions sends none
+    assert room.positions == {} and crew.crew_spots(room) == []
 
 
 # -- the Crew client ----------------------------------------------------------------------------

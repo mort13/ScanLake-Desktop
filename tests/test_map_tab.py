@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -20,13 +21,21 @@ from PySide6.QtGui import QColor, QHelpEvent, QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication, QToolTip
 
 from scanlake_core.domain.capture import Capture, FieldValue
+from scanlake_core.domain.crew import CrewSpot
 from scanlake_core.domain.planet_map import ScanPosition
 from scanlake_core.domain.position import Position, ZonePosition
 from scanlake_desktop.auth.client import Me
 from scanlake_desktop.db.database import Database
 from scanlake_desktop.map_controller import MapController
 from scanlake_desktop.services.map_data import MapDataClient, MapDataError
-from scanlake_desktop.ui.map_panel import MapPanel, deposit_colors, point_tooltip, scene_pos
+from scanlake_desktop.ui import style
+from scanlake_desktop.ui.map_panel import (
+    MapPanel,
+    NameTag,
+    deposit_colors,
+    point_tooltip,
+    scene_pos,
+)
 
 DASHBOARD = "https://dashboard.test"
 TOKEN = "t" * 43
@@ -470,6 +479,37 @@ def test_you_are_shown_and_followed_between_bodies(
     assert panel.view.me_item is None
     panel.set_position(None)  # a read without the debug text: the last place stays
     assert "open space" in panel.you.text()
+
+
+def test_crew_shows_on_their_body_and_dims_when_old(qtbot: Any, db: Database) -> None:
+    panel, _ = _panel(qtbot, db, analyst=False)
+    now = time.time()
+    al = CrewSpot("al", "<b>Al</b>", "MOLE", "Calliope · 90.00°, 0.00°", "stanton4a", (90.0, 0.0),
+                  now - 5)  # fmt: skip
+    bo = CrewSpot("bo", "Bo", "", "Daymar · 1.00°, 2.00°", "stanton2b", (1.0, 2.0), now - 300)
+    cy = CrewSpot("cy", "Cy", "", "in open space, not near a planet or moon", None, None, now)
+    panel.pick("stanton4a")
+    panel.set_crew([al, bo, cy])
+    diamond, label = panel.view.crew_items
+    assert (diamond.pos().x(), diamond.pos().y()) == scene_pos(90, 0)
+    assert isinstance(label, NameTag) and label.name == "<b>Al</b>"  # drawn as plain text
+    assert "&lt;b&gt;Al&lt;/b&gt;" in diamond.toolTip() and "MOLE" in diamond.toolTip()
+    assert diamond.pen().color() == QColor(style.CYAN)  # type: ignore[attr-defined]
+    assert "crew (1)" in panel.legend.text()
+    line = panel.crew_line.text()
+    assert "&lt;b&gt;Al&lt;/b&gt;" in line and "open space" in line
+    assert 'href="stanton2b"' in line and "(position 5 min old)" in line
+    assert 'href="stanton4a"' not in line  # shown already
+
+    panel.crew_line.linkActivated.emit("stanton2b")  # Bo's body, Bo dimmed
+    assert panel.body == "stanton2b"
+    (diamond, _) = panel.view.crew_items
+    assert diamond.pen().color() == QColor(style.TEXT_SUBTLE)  # type: ignore[attr-defined]
+    assert "position 5 min old" in diamond.toolTip()
+
+    panel.set_crew([])
+    assert panel.view.crew_items == [] and not panel.crew_line.isVisibleTo(panel)
+    assert "crew" not in panel.legend.text()
 
 
 def test_members_get_no_old_scans(qtbot: Any, db: Database, scans: dict[str, str]) -> None:
