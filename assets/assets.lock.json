@@ -23,8 +23,8 @@
     {
       "path": "profiles/golem_relative_anchors_crnn.json",
       "url": "https://capture.scanlake.rocks/profiles/golem_relative_anchors_crnn.json",
-      "sha256": "c3f2a4b8772530a81d0b9c122a3a7119833361eff65addd09357a5828e53f05b",
-      "size": 19845
+      "sha256": "162351188f804e82db9ee88172e8d49e7e45f897008f362658bf5f3d417e1513",
+      "size": 19846
     },
     {
       "path": "profiles/prospector_relative_anchors_crnn.json",
