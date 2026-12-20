@@ -62,6 +62,9 @@ class SettingsDialog(QDialog):
         backends: list[BackendInfo],
         active_backend: str,
         parent: QWidget | None = None,
+        *,
+        telemetry_passphrase: str = "",
+        telemetry_status: str = "",
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
@@ -75,6 +78,7 @@ class SettingsDialog(QDialog):
         tabs.setUsesScrollButtons(False)  # the dialog is as wide as its tabs need
         tabs.addTab(self._player_tab(), "Player")
         tabs.addTab(self._capture_tab(), "Capture")
+        tabs.addTab(self._game_tab(telemetry_passphrase, telemetry_status), "Game")
         tabs.addTab(self._recognition_tab(backends, active_backend), "Recognition")
         tabs.addTab(self._hotkeys_tab(), "Hotkeys")
         tabs.addTab(self._upload_tab(), "Upload")
@@ -161,6 +165,55 @@ class SettingsDialog(QDialog):
         form.addRow(self.game_overlay)
         form.addRow(self.nav_compass)
         form.addRow("Compass position", compass_at)
+        return _page(form)
+
+    def _game_tab(self, passphrase: str, status: str) -> QWidget:
+        s = self._settings
+        self.telemetry = QCheckBox("Use the game's telemetry (Game Telemetry)")
+        self.telemetry.setChecked(s.telemetry)
+        self.passphrase = QLineEdit(passphrase)
+        self.passphrase.setEchoMode(QLineEdit.EchoMode.Password)
+        self.passphrase.setPlaceholderText("the Game Telemetry Passphrase from the game")
+        show = QPushButton("Show")
+        show.setCheckable(True)
+        show.toggled.connect(
+            lambda on: self.passphrase.setEchoMode(
+                QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password
+            )
+        )
+        passphrase_row = QHBoxLayout()
+        passphrase_row.addWidget(self.passphrase)
+        passphrase_row.addWidget(show)
+        self.telemetry_status = QLabel(status or "—")
+        self.telemetry_status.setProperty("role", "hint")
+        self.telemetry_status.setWordWrap(True)
+        self.telemetry_follow = QCheckBox("Follow the game's ship, system and body in the top bar")
+        self.telemetry_follow.setChecked(s.telemetry_follow)
+        self.telemetry_follow.setToolTip(
+            "When the game reports another ship or place. What you pick by hand stays until it"
+            " reports something new."
+        )
+        self.telemetry_gate = QCheckBox("Read the scan panel only in mining mode")
+        self.telemetry_gate.setChecked(s.telemetry_gate)
+        self.telemetry_gate.setToolTip(
+            "Saves the CPU the panel search takes while you fly, walk or sit in a menu."
+        )
+        hint = QLabel(
+            "In Star Citizen: Options › Comms, FOIP, VR & Head Tracking › Game Telemetry = Yes,"
+            " Local Services Access = Local Only. Copy the Game Telemetry Passphrase shown there."
+            " ScanLake reads only the ship, location, operator mode and game state: never your"
+            " aUEC, CrimeStat or handle, and it never controls the game. Without it everything"
+            " works as before."
+        )
+        hint.setProperty("role", "hint")
+        hint.setWordWrap(True)
+        form = QFormLayout()
+        form.addRow(self.telemetry)
+        form.addRow("Passphrase", passphrase_row)
+        form.addRow("Now", self.telemetry_status)
+        form.addRow(self.telemetry_follow)
+        form.addRow(self.telemetry_gate)
+        form.addRow(hint)
         return _page(form)
 
     def _recognition_tab(self, backends: list[BackendInfo], active: str) -> QWidget:
@@ -310,6 +363,9 @@ class SettingsDialog(QDialog):
         s.nav_compass = self.nav_compass.isChecked()
         s.nav_compass_x = self.nav_compass_x.value() / 100
         s.nav_compass_y = self.nav_compass_y.value() / 100
+        s.telemetry = self.telemetry.isChecked()
+        s.telemetry_follow = self.telemetry_follow.isChecked()
+        s.telemetry_gate = self.telemetry_gate.isChecked()
         backend = str(self.backend.currentData())
         if backend != s.backend:
             s.auto_backend = None if backend == AUTO else s.auto_backend
@@ -326,6 +382,10 @@ class SettingsDialog(QDialog):
         s.beep = self.beep.isChecked()
         s.collect_crops = self.collect_crops.isChecked()
         return s
+
+    def result_passphrase(self) -> str:
+        """The Game Telemetry passphrase (kept in the credential store, not in the settings)."""
+        return self.passphrase.text().strip()
 
 
 def _page(form: QFormLayout) -> QWidget:

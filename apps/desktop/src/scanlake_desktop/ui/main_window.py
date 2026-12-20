@@ -93,8 +93,11 @@ class MainWindow(QMainWindow):
         self.upload_status = QLabel()
         self.format_status = QLabel()
         self.user_status = QLabel()
+        self.telemetry_status = QLabel()  # what the game's telemetry says (hidden while off)
+        self.telemetry_status.setVisible(False)
         status = self.statusBar()
         status.addWidget(self.upload_status, 1)
+        status.addPermanentWidget(self.telemetry_status)
         status.addPermanentWidget(self.format_status)
         status.addPermanentWidget(self.user_status)
 

@@ -18,6 +18,8 @@ datas += [(str(APP / "resources"), "scanlake_desktop/resources")]  # the theme's
 datas += collect_data_files(
     "scanlake_core", includes=["domain/data/*.json", "resources/display_info_font/*"]
 )
+# The game's telemetry schema (Settings > Game)
+datas += collect_data_files("scanlake_desktop", includes=["telemetry/*.desc"])
 binaries = collect_dynamic_libs("onnxruntime")  # includes DirectML.dll
 
 hiddenimports = [
@@ -26,6 +28,7 @@ hiddenimports = [
     "keyring.backends.Windows",
     "scanlake_inference.ort_backend",
     "websockets.sync.client",  # shared sessions (scanlake_io.crew_client)
+    "grpc",  # the game's telemetry stream (imported when it connects)
 ]
 
 excludes = [
