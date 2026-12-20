@@ -13,6 +13,10 @@ HUD or not (the live panel previews it), about once a second (4 times while navi
 every few seconds while there is none. Live, a thread of its own does that and sends each
 position at once: the HUD search can take seconds a frame while the game is running, and the
 navigation must not wait for it. Replayed images are read in the loop, one frame at a time.
+
+While the game's telemetry says the scan panel is not to be read (`set_idle`: not in mining
+mode, a menu, loading), the loop neither grabs nor searches; it only reports that twice
+a second. The debug text is still read. Replays ignore it.
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ POSITION_IDLE_S = 3.0  # ... and while it is not (r_DisplayInfo off)
 POSITION_NAV_S = 0.25  # ... and while it is visible during navigation or calibration
 POSITION_FRESH_S = 2.5  # a staged scan takes the debug-text position only if this fresh
 EMIT_EVERY_S = 0.1
+IDLE_EMIT_S = 0.5  # LiveStates while the scan panel is not read (telemetry: it cannot show)
 MIN_REGION = 32  # px: a smaller capture region cannot hold the HUD
 
 
@@ -100,6 +105,9 @@ class LiveState:
     position_t: float = 0.0  # ... and when (time.time(); 0 = never)
     # (text, score) of the CamDir and Zone lines the latest read saw, parsed or not
     position_lines: tuple[tuple[str, float], ...] = ()
+    # Why the scan panel is not being read ("" = it is): the game's telemetry says it cannot be
+    # on screen, e.g. "quantum navigation mode"
+    idle: str = ""
 
 
 @dataclass(frozen=True)
@@ -131,6 +139,10 @@ class PipelineWorker(QThread):
 
     def set_paused(self, paused: bool) -> None:
         self._commands.put(("pause", paused))
+
+    def set_idle(self, reason: str) -> None:
+        """Stops reading the scan panel while `reason` is not "" (why it cannot be on screen)."""
+        self._commands.put(("idle", reason))
 
     def stop(self) -> None:
         self._commands.put(("stop", None))
@@ -199,6 +211,7 @@ class _Loop:
         self.w = worker
         self.config: WorkerConfig | None = None
         self.paused = False
+        self.idle = ""  # why the scan panel is not read now ("" = it is)
         self.source: CaptureSource | None = None
         self.engine: Engine | None = None
         self.engine_key: tuple[object, ...] = ()
@@ -234,6 +247,11 @@ class _Loop:
                 return
             if self.paused or self.recognizer is None or self.config is None:
                 continue
+            if self.idle and not self.config.replay:
+                self._report_idle()
+                if not self._drain(IDLE_EMIT_S):
+                    return
+                continue
             started = time.perf_counter()
             try:
                 locked = self._tick()
@@ -266,6 +284,8 @@ class _Loop:
                 return False
             if kind == "pause":
                 self.paused = bool(payload)
+            elif kind == "idle":
+                self.idle = str(payload)
             elif kind == "reset":
                 for voter in self.voters.values():
                     voter.reset()
@@ -408,6 +428,35 @@ class _Loop:
                 )
             )
         return result.locked
+
+    def _report_idle(self) -> None:
+        """A LiveState without a frame: the scan panel is not read (and its votes start over)."""
+        assert self.config is not None
+        now = time.time()
+        for voter in self.voters.values():
+            voter.reset()
+        self.frame_times = []
+        with self.position_lock:
+            position, position_t = self.position, self.position_t
+            position_lines = self.position_lines
+        self.w.live.emit(
+            LiveState(
+                t=now,
+                ship=self.config.ship,
+                locked=False,
+                scale=self.config.monitor.scale,
+                fps=0.0,
+                backend=self.backend,
+                region=self._current_region(),
+                black=False,
+                votes={n: v.last for n, v in self.voters.items()},
+                readings={},
+                position=position,
+                position_t=position_t,
+                position_lines=position_lines,
+                idle=self.idle,
+            )
+        )
 
     def _position_every(self, now: float) -> float:
         assert self.config is not None

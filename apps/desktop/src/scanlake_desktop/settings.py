@@ -83,6 +83,12 @@ class Settings(BaseModel):
     crew_group: str = ""  # your crew, e.g. "Mole crew"
     # Your ship's live position goes to the members while you are connected (never stored)
     crew_share_position: bool = True
+    # The game's own telemetry stream (Game Telemetry in its options; the passphrase is in the
+    # credential store). It follows the ship and location, and the scan panel is read only in
+    # mining mode; without it everything works as before.
+    telemetry: bool = True
+    telemetry_follow: bool = True  # the session bar's ship, system and body follow the game
+    telemetry_gate: bool = True  # read the scan panel only while the game says it can be shown
     # Modes
     dev_mode: bool = False
     collect_crops: bool = False  # dev: save ROI crops of saved scans for training

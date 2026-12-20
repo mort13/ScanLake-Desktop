@@ -89,6 +89,16 @@ class LivePanel(QWidget):
         self._status.setStyleSheet(f"color: {color}")
 
     def update_state(self, state: LiveState) -> None:
+        if state.idle:
+            self.show_message(f"Paused: {state.idle}", MUTED)
+            self._detail.setText("Game Telemetry: the scan panel is read in mining mode")
+            for r in range(len(self._rois)):
+                for c in (1, 2):
+                    item = self._table.item(r, c)
+                    if item is not None:
+                        item.setText("")
+            self._show_position(state)
+            return
         if state.black:
             self.show_message("Black screen: run the game in borderless window mode", ERROR)
         elif state.locked:

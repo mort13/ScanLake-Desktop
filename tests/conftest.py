@@ -28,6 +28,7 @@ def offline_services(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     for name in ("STORE", "AUTH", "GATEWAY", "DASHBOARD"):
         monkeypatch.setenv(f"SCANLAKE_{name}_URL", f"https://{name.lower()}.invalid")
     monkeypatch.setenv("SCANLAKE_CREW_URL", "")  # no shared sessions
+    monkeypatch.setenv("SCANLAKE_TELEMETRY_ADDR", "")  # never the developer's running game
 
 
 @pytest.fixture(autouse=True)

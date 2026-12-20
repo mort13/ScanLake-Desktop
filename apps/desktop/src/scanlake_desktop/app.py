@@ -9,7 +9,7 @@ import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt
+from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
@@ -25,6 +25,7 @@ from scanlake_core.domain.navigation import (
 )
 from scanlake_core.domain.position import Position
 from scanlake_core.domain.scan_targets import ScanTarget, target_label
+from scanlake_core.domain.tables import tables
 from scanlake_core.format import Coverage, ParquetFormat, coverage, parse_format
 from scanlake_core.geometry import Rect
 from scanlake_core.recognition import RoiReading
@@ -45,6 +46,15 @@ from scanlake_desktop.services.session_service import SessionService
 from scanlake_desktop.services.staging import draft_values, needs_attention, staged_by_roi
 from scanlake_desktop.settings import Endpoints, Settings, save_settings
 from scanlake_desktop.tasks import run_in_background
+from scanlake_desktop.telemetry.client import Status, TelemetryClient
+from scanlake_desktop.telemetry.model import (
+    TelemetryFrame,
+    describe,
+    game_location,
+    hud_idle_reason,
+    ship_key,
+)
+from scanlake_desktop.telemetry.passphrase import PassphraseStore
 from scanlake_desktop.ui.game_overlay import GameOverlay, Staged
 from scanlake_desktop.ui.main_window import MainWindow
 from scanlake_desktop.ui.nav_calibration import CalibrationDialog
@@ -69,6 +79,18 @@ from scanlake_io.format_source import load_format
 from scanlake_io.store_client import StoreClient
 
 log = logging.getLogger(__name__)
+
+GAME_STALE_S = 3.0  # a telemetry frame older than this no longer says anything
+
+GAME_STATUS_TEXT = {
+    Status.OFF: "off",
+    Status.NO_PASSPHRASE: "no passphrase (Settings › Game)",
+    Status.CONNECTING: "connecting…",
+    Status.NOT_RUNNING: "not running, or Game Telemetry off",
+    Status.WRONG_PASSPHRASE: "wrong passphrase (Settings › Game)",
+    Status.BUSY: "too many tries, waiting",
+    Status.ERROR: "error",
+}
 
 
 def app_version() -> str:
@@ -214,6 +236,26 @@ class DesktopApp(QObject):
         self.crew.ended.connect(lambda why: self.window.flash(why, 15000))
         self.window.crew.set_profile(*self._crew_profile())
         self.window.crew.set_share_position(self.settings.crew_share_position)
+
+        # The game's own telemetry: ship, location, operator mode (never coordinates or scans)
+        self.passphrases = PassphraseStore()
+        self.telemetry = TelemetryClient()
+        self.telemetry.frame.connect(self.on_game_frame)
+        self.telemetry.status.connect(self.on_game_status)
+        self.game_frame: TelemetryFrame | None = None
+        self.game_frame_t = 0.0  # time.monotonic() it came
+        self.game_status = Status.OFF
+        self.game_status_detail = ""
+        self.game_idle = ""  # what the capture loop was last told (why the panel is not read)
+        # What the session bar last took from the game: it follows only when the game reports
+        # something new, so a ship or body picked by hand stays until then
+        self.game_ship: str | None = None
+        self.game_location: tuple[str, str] | None = None
+        self.game_timer = QTimer(self)
+        self.game_timer.setInterval(1000)
+        self.game_timer.timeout.connect(self._game_tick)
+        self.game_timer.start()
+        self._configure_telemetry()
 
         self.tray = self._make_tray()
         self._apply_ship()
@@ -457,6 +499,110 @@ class DesktopApp(QObject):
         if read is not None and read.position_t > latest[1]:
             latest = (read.position, read.position_t)
         return latest
+
+    # -- game telemetry -------------------------------------------------------
+
+    def _configure_telemetry(self) -> None:
+        s = self.settings
+        self.telemetry.configure(s.telemetry, self.passphrases.get() if s.telemetry else "")
+        self._update_game_idle()
+        self._show_game_status()
+
+    def _game_live(self) -> TelemetryFrame | None:
+        """The game's latest frame, if it still says something (connected and fresh)."""
+        fresh = time.monotonic() - self.game_frame_t < GAME_STALE_S
+        connected = self.game_status == Status.CONNECTED and self.settings.telemetry
+        return self.game_frame if connected and fresh else None
+
+    def on_game_frame(self, frame: TelemetryFrame) -> None:
+        """A telemetry frame: when it changed, and at least every second while connected."""
+        if self.stopped:
+            return
+        self.game_frame, self.game_frame_t = frame, time.monotonic()
+        if self.settings.telemetry_follow:
+            self._follow_game(frame)
+        self._update_game_idle()
+        self._show_game_status()
+
+    def on_game_status(self, status: Status, detail: str) -> None:
+        if self.stopped:
+            return
+        self.game_status, self.game_status_detail = status, detail
+        if status != Status.CONNECTED:
+            self.game_frame = None
+        self._update_game_idle()
+        self._show_game_status()
+
+    def _game_tick(self) -> None:
+        """Notices a stream that stopped sending (frames come at least every second)."""
+        if not self.stopped and self.game_frame is not None and self._game_live() is None:
+            self.game_frame = None
+            self._update_game_idle()
+            self._show_game_status()
+
+    def _follow_game(self, frame: TelemetryFrame) -> None:
+        """The session bar takes the ship and place the game reports, when they change."""
+        bar = self.window.session_bar
+        key = ship_key(frame.vehicle, [(s.key, s.label) for s in self.ships.values()])
+        # Not while a scan is staged: switching the profile drops it (it waits till then)
+        if key is not None and key != self.game_ship and not self.staged:
+            self.game_ship = key
+            if key != self.settings.ship:
+                bar.set_ship(key)  # -> change_ship
+                self.window.flash(f"Ship from the game: {self.ships[key].label}")
+        wells = {system: tables().gravity_wells_of(system) for system in tables().systems}
+        place = game_location(frame, wells)
+        if place is None or place == self.game_location:
+            return
+        self.game_location = place
+        system, well = place
+        old_system, old_well, old_region = bar.location()
+        if system != old_system:
+            new = (system, well, "")
+        elif well and well != old_well:
+            new = (system, well, old_region if old_region in tables().regions_of(well) else "")
+        else:
+            return  # no body in the chain (deep space, a quantum drop point): keep it
+        bar.set_location(*new)
+        self.change_location(*new)
+        self.window.flash(f"Location from the game: {' · '.join(p for p in new[:2] if p)}")
+
+    def _update_game_idle(self) -> None:
+        """Tells the capture loop whether the scan panel can be on screen, as the game says."""
+        frame = self._game_live()
+        reason = (
+            hud_idle_reason(frame) if frame is not None and self.settings.telemetry_gate else ""
+        )
+        if reason != self.game_idle:
+            self.game_idle = reason
+            self.worker.set_idle(reason)
+
+    def game_status_text(self) -> str:
+        status = self.game_status
+        if status == Status.CONNECTED:
+            frame = self._game_live()
+            return describe(frame) if frame is not None else "connected, no frames"
+        text = GAME_STATUS_TEXT[status]
+        return f"{text}: {self.game_status_detail}" if self.game_status_detail else text
+
+    def _show_game_status(self) -> None:
+        label = self.window.telemetry_status
+        label.setVisible(self.settings.telemetry)
+        label.setText(f"Game: {self.game_status_text()}")
+        bad = self.game_status in (Status.WRONG_PASSPHRASE, Status.ERROR)
+        label.setStyleSheet(f"color: {ERROR}" if bad else "")
+        frame = self._game_live()
+        tip = "Star Citizen's Game Telemetry (Settings › Game)"
+        if frame is not None:
+            where = " › ".join(p.name or p.id for p in frame.location) or "unknown"
+            tip += f"\nLocation: {where}"
+            if frame.jurisdiction is not None:
+                tip += f"\nJurisdiction: {frame.jurisdiction.name}"
+            if frame.shard:
+                tip += f"\nShard: {frame.shard}"
+            if self.game_idle:
+                tip += f"\nScan panel not read: {self.game_idle}"
+        label.setToolTip(tip)
 
     # -- actions --------------------------------------------------------------
 
@@ -801,14 +947,22 @@ class DesktopApp(QObject):
         self.window.flash("Uploading…")
 
     def open_settings(self) -> None:
+        # Before the backends are probed: that can take seconds, and a frame would look stale
+        game = self.game_status_text() if self.settings.telemetry else ""
         dialog = SettingsDialog(
             self.settings, self.monitors, available_backends(self.assets.models_dir),
             self.last_state.backend if self.last_state else "", self.window,
+            telemetry_passphrase=self.passphrases.get(), telemetry_status=game,
         )  # fmt: skip
         dialog.benchmark_requested.connect(self._rebenchmark)
         if not dialog.exec():
             return
         new = dialog.result_settings()
+        passphrase = dialog.result_passphrase()
+        if passphrase != self.passphrases.get():
+            self.passphrases.set(passphrase)
+        if new.telemetry_follow and not self.settings.telemetry_follow:
+            self.game_ship = self.game_location = None  # follow the game from now on
         if (new.user_name, new.org) != (self.settings.user_name, self.settings.org):
             self.account.push_profile(new.user_name, new.org)
         torch_switch = new.backend.startswith("torch") != self.settings.backend.startswith("torch")
@@ -823,6 +977,7 @@ class DesktopApp(QObject):
         self.nav_overlay.set_anchor(new.nav_compass_x, new.nav_compass_y)
         self.nav_overlay.set_enabled(new.nav_compass)
         self.worker.configure(self._worker_config())
+        self._configure_telemetry()
         self.crew.set_profile()  # the name the others see may have changed
         if torch_switch:
             QMessageBox.information(
@@ -1198,6 +1353,8 @@ class DesktopApp(QObject):
     def stop(self) -> None:
         # Updates the threads queued before they stopped must not reach a closed window or DB
         self.stopped = True
+        self.game_timer.stop()
+        self.telemetry.stop()
         self.hotkeys.stop()
         self.crew.close()
         self.worker.stop()
