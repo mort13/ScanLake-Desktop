@@ -1166,7 +1166,7 @@ requires-dist = [
 
 [[package]]
 name = "scanlake-desktop"
-version = "0.3.1"
+version = "0.4.0"
 source = { editable = "apps/desktop" }
 dependencies = [
     { name = "grpcio" },
