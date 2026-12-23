@@ -97,6 +97,7 @@ in dev mode draw a ROI in the profile editor and let it fill that column. No cod
 | Profile editor | Move/draw ROIs and cut anchors on a frozen frame, bind ROIs to format columns, see format coverage, test-read; saved profiles override the bundled ones |
 | Labeler | Review the ROI crops kept from saved scans (Settings → Advanced → keep ROI crops) into `training/real`, the honest validation set |
 | Training | Generate synthetic data, train, watch the curves, export to ONNX, compare with the current model, install it (needs PyTorch) |
+| Publish ship profile | Upload one ship's profile and anchors (with your edits) to the Gateway's ship index, or withdraw it; players use it within the hour. Shown to ScanLake admins only (the Gateway checks the login) |
 | Prepare asset release | Package profiles, anchors and models (with your edits) plus the manifest players update from |
 
 Dev data lives in `%LOCALAPPDATA%\ScanLake\Desktop` (`assets/` overrides, `training/`, `publish/`).
@@ -126,6 +127,36 @@ New glyphs for synthetic strips can be cut straight from a frame (a rectangle, b
 included) into `packages/scanlake-training/src/scanlake_training/resources/glyphs/`.
 
 ## Asset updates
+
+### Ship profiles, one ship at a time
+
+A fixed or new ship profile needs no app release. The Gateway serves an index of ships at
+`/public/desktop/ships/manifest.json`; each entry lists the ship's profile and the anchor images
+it uses, stored at `/public/desktop/files/<sha256>`. The app reads the index at start-up and
+every hour, downloads changed ships into `updates/ships/<key>/`, checks them (hashes, the profile
+loads, the anchors decode) and uses them at once (after the staged scan, if one is staged). A
+published ship replaces the installed one with the same key; a new key is added to the ship
+list. Withdrawing a ship sends players back to the installed profile. Dev-mode edits still win
+on the machine that made them.
+
+Publish from the dev menu (**Publish ship profile…**, shown when you are logged in to ScanLake
+as an admin): the app sends the files to the Gateway's `/api/ships/<key>` with your login, and
+the Gateway asks ScanLake Auth whether you are an admin before it writes anything.
+
+Or from a shell, with the Cloudflare account's wrangler login straight into the bucket (the
+files are read from the first `--assets` folder that has them):
+
+```bash
+uv run scanlake-data publish-ship prospector --assets "%LOCALAPPDATA%\ScanLake\Desktop\assets" --assets assets            # show the change
+uv run scanlake-data publish-ship prospector --assets "%LOCALAPPDATA%\ScanLake\Desktop\assets" --assets assets --upload   # publish it
+uv run scanlake-data publish-ship arrastra --profile arrastra.json --label Arrastra --assets <folder with anchors/> --upload
+uv run scanlake-data withdraw-ship arrastra --upload
+```
+
+The index is where ship profiles live now: `packaging/fetch_assets.py` notes any pinned profile
+that differs from the published one (installed apps use the published one).
+
+### Whole asset sets
 
 Players get new profiles, anchors and models without a new app: the app reads
 `{gateway}/public/desktop/manifest.json` at start-up, downloads files it does not have from

@@ -16,12 +16,15 @@ import hashlib
 import json
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK_PATH = ROOT / "assets" / "assets.lock.json"
 USER_AGENT = "ScanLakeDesktop-fetch-assets/1"
+# Ship profiles published one at a time (scanlake_io.ships); the app prefers them to its own
+SHIP_INDEX = "https://gateway.scanlake.rocks/public/desktop/ships/manifest.json"
 
 
 def sha256_file(path: Path) -> str:
@@ -41,6 +44,26 @@ def download(url: str, dest: Path) -> None:
             for chunk in iter(lambda: response.read(1 << 20), b""):
                 tmp.write(chunk)
     Path(tmp.name).replace(dest)
+
+
+def ship_drift(lock: dict, index_url: str = SHIP_INDEX) -> list[str]:
+    """Pinned profiles that differ from the Gateway's ship index (the app uses the index's)."""
+    request = urllib.request.Request(index_url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            index = json.loads(response.read())
+    except urllib.error.HTTPError as err:
+        return [] if err.code == 404 else [f"cannot read the ship index: {err}"]
+    except (OSError, ValueError) as err:
+        return [f"cannot read the ship index: {err}"]
+    pinned = {a["path"]: a.get("sha256", "") for a in lock["assets"]}
+    lines = []
+    for ship in index.get("ships", []):
+        path = f"profiles/{ship['profile']}"
+        published = next((f["sha256"] for f in ship["files"] if f["path"] == path), "")
+        if path in pinned and pinned[path] != published:
+            lines.append(f"{ship['key']}: the pinned {path} is not the published one")
+    return lines
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -71,6 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.update:
         LOCK_PATH.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
         print(f"re-pinned {len(lock['assets'])} assets in {LOCK_PATH.relative_to(ROOT)}")
+
+    for line in ship_drift(lock):
+        print(f"note   {line} (installed apps use the published one)")
 
     if failures:
         print("\nThe server content no longer matches the lock:", file=sys.stderr)
