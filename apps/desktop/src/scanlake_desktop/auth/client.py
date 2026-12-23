@@ -56,6 +56,8 @@ class Me:
     role: str = "member"  # 'member' or 'analyst'
     # Analysts (and admins) may load everyone's uploaded ship positions and the planet textures
     is_analyst: bool = False
+    # Admins (ADMIN_DISCORD_IDS in ScanLake Auth) may also publish ship profiles
+    is_admin: bool = False
 
     @property
     def display_name(self) -> str:
@@ -76,6 +78,7 @@ class Me:
             org=str(profile.get("org") or ""),
             role=str(data.get("role") or "member"),
             is_analyst=data.get("isAnalyst") is True,
+            is_admin=data.get("isAdmin") is True,
         )
 
 

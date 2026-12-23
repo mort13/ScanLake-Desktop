@@ -2,7 +2,7 @@
 
 anchors -> transform -> ROI crops -> filters (digit ROIs only) -> 32x256 inputs -> one batched
 model run per model -> decode -> per-column validation -> material slots narrowed to what the
-frame's deposit can contain (domain/deposit_materials.py).
+frame's deposit can contain (domain/deposit_materials.py) -> quality 0 for inert material.
 
 The models sit behind the `Engine` protocol (implemented in scanlake-inference), so this module
 needs neither ONNX Runtime nor PyTorch. A ROI whose model input is unchanged since the last frame
@@ -32,6 +32,12 @@ from scanlake_core.vision.roi import crop, place_rois
 
 # A deposit read with at least this word probability narrows its material slots
 DEPOSIT_CONFIDENT = 0.75
+
+# Inert material is always the last row and always shows quality 0, in digits so faint that
+# they often read as blank or wrong (1,405 of 1,424 uploaded inert rows say 0, the rest are
+# misreads). Its quality is set, not read.
+INERT_MATERIAL = "inert materials"
+INERT_QUALITY = "0"
 
 
 class Engine(Protocol):
@@ -106,12 +112,14 @@ class FrameRecognizer:
     _cache: dict[str, tuple[bytes, RoiReading]] = field(default_factory=dict, init=False)
     _names: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False)
     _rows: dict[str, int] = field(init=False)  # material ROI -> composition row (0 = top)
+    _quality: dict[int, str] = field(init=False)  # composition row -> its quality ROI
 
     def __post_init__(self) -> None:
         self._locator = AnchorLocator(self.capture.anchors, self.templates)
         slots = field_slots(self.hud)
         columns = {slot.roi: slot.column for slot in slots}
         self._rows = {s.roi: s.row for s in slots if s.column == "type" and s.row is not None}
+        self._quality = {s.row: s.roi for s in slots if s.column == "quality" and s.row is not None}
         self._specs = {
             roi.name: field_spec(columns.get(roi.name, roi.name), recognition=roi.recognition_mode)
             for roi in self.capture.rois
@@ -167,6 +175,7 @@ class FrameRecognizer:
         self._run_digits(pending[DIGIT_CRNN], readings)
         self._run_words(pending[WORD_CNN], readings)
         self._apply_deposit(readings)
+        self._apply_inert(readings)
         t3 = time.perf_counter()
         inferred = len(pending[DIGIT_CRNN]) + len(pending[WORD_CNN])
         timings = {"anchors": t1 - t0, "rois": t2 - t1, "inference": t3 - t2}
@@ -250,6 +259,21 @@ class FrameRecognizer:
                 continue
             best, confidence = pick_material(probs, materials, allowed)
             readings[n] = replace(readings[n], text=materials[best], confidence=confidence)
+
+    def _apply_inert(self, readings: dict[str, RoiReading]) -> None:
+        """The last material row, when it reads as inert material, gets quality 0 (as sure as
+        the material read is) instead of whatever its faint digits read as."""
+        materials = {self._rows[n]: r for n, r in readings.items() if n in self._rows and r.text}
+        if not materials:
+            return
+        last = max(materials)
+        material = materials[last]
+        quality = readings.get(self._quality.get(last, ""))
+        if quality is None or (material.text or "").lower() != INERT_MATERIAL:
+            return
+        readings[quality.roi] = replace(
+            quality, text=INERT_QUALITY, confidence=material.confidence
+        )  # raw_text keeps what the digits read as
 
     def _class_names(self, spec: FieldSpec) -> tuple[str, ...]:
         """Each word class as `spec` normalizes it ("" for the blank material class)."""

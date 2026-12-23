@@ -305,7 +305,7 @@ class ProfileEditor(QWidget):
     def load_ship(self) -> None:
         key = str(self.ship.currentData())
         file = next(f for k, _, f in self.ships if k == key)
-        self.profile = EditableProfile.load(key, self.assets.profile_path(file))
+        self.profile = EditableProfile.load(key, self.assets.profile_path(file, key))
         self.selected = None
         self._relocate()
         self.refresh()
@@ -334,7 +334,7 @@ class ProfileEditor(QWidget):
         for anchor in self.profile.anchors():
             try:
                 out[anchor["name"]] = load_template(
-                    self.assets.anchor_path(anchor["template_path"])
+                    self.assets.anchor_path(anchor["template_path"], self.profile.key)
                 )
             except (FileNotFoundError, OSError):
                 log.warning("anchor template missing: %s", anchor["template_path"])

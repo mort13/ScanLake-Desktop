@@ -99,6 +99,7 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("SCANLAKE_NO_HOTKEYS", "1")
     monkeypatch.setenv("SCANLAKE_FORMAT_URL", str(ASSETS / "format" / "format.json"))
     monkeypatch.setenv("SCANLAKE_FRONTDESK_URL", "")
+    monkeypatch.setenv("SCANLAKE_GATEWAY_URL", "https://gateway.invalid")  # no live updates
     for fn in (paths.config_dir, paths.data_dir, paths.portable_root):
         fn.cache_clear()
     return tmp_path

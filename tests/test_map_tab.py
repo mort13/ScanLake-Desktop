@@ -107,6 +107,9 @@ def test_me_reads_the_role() -> None:
     analyst = Me.from_json({**base, "role": "analyst", "isAnalyst": True})
     assert (analyst.role, analyst.is_analyst) == ("analyst", True)
     assert Me.from_json({**base, "isAnalyst": "yes"}).is_analyst is False
+    assert Me.from_json(base).is_admin is False
+    assert Me.from_json({**base, "isAdmin": True, "isAnalyst": True}).is_admin is True
+    assert Me.from_json({**base, "isAdmin": "true"}).is_admin is False
 
 
 # -- local scans ----------------------------------------------------------------------------

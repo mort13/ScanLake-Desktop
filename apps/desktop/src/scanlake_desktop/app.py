@@ -9,7 +9,7 @@ import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt
+from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
@@ -29,7 +29,7 @@ from scanlake_core.format import Coverage, ParquetFormat, coverage, parse_format
 from scanlake_core.geometry import Rect
 from scanlake_core.recognition import RoiReading
 from scanlake_core.schema_map import SlotLayout, slot_layout
-from scanlake_desktop import paths, updates
+from scanlake_desktop import paths, ship_updates, updates
 from scanlake_desktop.assets import AssetSet, Ship
 from scanlake_desktop.auth.account import AccountController
 from scanlake_desktop.auth.client import AuthClient
@@ -70,6 +70,8 @@ from scanlake_io.store_client import StoreClient
 
 log = logging.getLogger(__name__)
 
+SHIP_CHECK_MS = 60 * 60 * 1000  # how often to look for new ship profiles on the Gateway
+
 
 def app_version() -> str:
     try:
@@ -102,9 +104,11 @@ class DesktopApp(QObject):
         self.replay = tuple(replay or ())
         self.version = app_version()
         self.endpoints = Endpoints.from_env()
-        # Downloaded asset updates replace the bundled set; dev-mode edits override both
+        # Downloaded asset updates replace the bundled set, ships downloaded one at a time go on
+        # top of it, and dev-mode edits override all of them
         root = updates.active_assets(paths.updates_dir(), paths.bundled_assets())
-        self.assets = AssetSet(root, paths.user_assets_dir())
+        self.assets = AssetSet(root, paths.user_assets_dir(), paths.ships_dir())
+        self.ships_pending = False  # new ship profiles wait until the staged scan is done
         self.bundled_format = paths.bundled_assets() / "format" / "format.json"
         self.ships: dict[str, Ship] = self.assets.ships()
         if settings.ship not in self.ships:
@@ -322,6 +326,45 @@ class DesktopApp(QObject):
 
         run_in_background(updater.check, assets_checked)
         run_in_background(lambda: updates.latest_release(self.version), release_checked)
+        self._check_ships()
+        self.ship_timer = QTimer(self)
+        self.ship_timer.timeout.connect(self._check_ships)
+        self.ship_timer.start(SHIP_CHECK_MS)
+
+    def _check_ships(self) -> None:
+        """Ship profiles published on the Gateway since the last check, used at once."""
+        updater = ship_updates.ShipUpdater(
+            self.endpoints.gateway, paths.ships_dir(), paths.bundled_assets(), self.version
+        )
+        run_in_background(updater.check, self._ships_checked)
+
+    def _ships_checked(self, result: object) -> None:
+        if self.stopped or not isinstance(result, ship_updates.ShipUpdateResult):
+            return
+        if result.message:
+            log.info("ship profile check: %s", result.message)
+        if result.status != "updated":
+            return
+        self.ships = self.assets.ships()
+        labels = ", ".join(self.ships[k].label for k in result.changed if k in self.ships)
+        log.info("ship profiles changed: %s", ", ".join(result.changed))
+        self.window.session_bar.set_ships([(s.key, s.label) for s in self.ships.values()])
+        current = self.settings.ship
+        if current not in self.ships:  # a ship that only came from the Gateway was withdrawn
+            self.settings.ship = next(iter(self.ships))
+            save_settings(self.settings)
+        self.window.session_bar.set_ship(self.settings.ship)
+        if self.settings.ship != current or current in result.changed:
+            self.ships_pending = True
+            if not self.staged:
+                self._apply_pending_ships()
+        if labels:
+            self.window.flash(f"Updated ship profiles: {labels}", 10000)
+
+    def _apply_pending_ships(self) -> None:
+        if self.ships_pending:
+            self.ships_pending = False
+            self._apply_ship()
 
     def _connect_window(self) -> None:
         w = self.window
@@ -379,6 +422,9 @@ class DesktopApp(QObject):
         menu.addAction("Labeler", self.open_labeler)
         menu.addAction("Training", self.open_training)
         menu.addSeparator()
+        # Only admins can publish (the Gateway checks); the entry shows once Auth says so
+        self.publish_action = menu.addAction("Publish ship profile…", self.publish_ship)
+        self.publish_action.setVisible(self._is_admin())
         menu.addAction("Prepare asset release…", self.prepare_release)
 
     def _bind_hotkeys(self) -> None:
@@ -557,6 +603,7 @@ class DesktopApp(QObject):
         self.staged_position = None
         self.window.form.clear({"deposit": keep_deposit} if keep_deposit else None)
         self.overlay.set_staged(None)
+        self._apply_pending_ships()
 
     def _revalidate(self) -> None:
         if not self.staged:
@@ -850,6 +897,8 @@ class DesktopApp(QObject):
         self.window.session_bar.account.setText(text)
         analyst = me is not None and me.is_analyst
         self.map_controller.set_analyst(analyst)
+        if hasattr(self, "publish_action"):
+            self.publish_action.setVisible(self._is_admin())
         if not analyst and self.nav_old is not None:
             self.stop_navigation()  # old scans are for Analysts
         if not self.settings.user_name:
@@ -932,6 +981,20 @@ class DesktopApp(QObject):
         from scanlake_desktop.dev.publish import ReleaseDialog
 
         dialog = ReleaseDialog(self.assets, paths.data_dir() / "publish", self.version, self.window)
+        dialog.exec()
+
+    def _is_admin(self) -> bool:
+        me = self.account.me if hasattr(self, "account") else None
+        return me is not None and me.is_admin
+
+    def publish_ship(self) -> None:
+        from scanlake_desktop.dev.publish import PublishShipDialog
+
+        dialog = PublishShipDialog(
+            self.assets, self.endpoints.gateway, self.settings.ship, self.account.tokens.get,
+            self.window,
+        )  # fmt: skip
+        dialog.published.connect(lambda _key: self._check_ships())
         dialog.exec()
 
     def _model_installed(self, name: str) -> None:

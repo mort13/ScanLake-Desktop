@@ -100,6 +100,16 @@ class SessionBar(QWidget):
     def ship_key(self) -> str:
         return str(self.ship.currentData())
 
+    def set_ships(self, ships: list[tuple[str, str]]) -> None:
+        """Refills the ship list (new ship profiles from the Gateway), keeping the pick."""
+        current = self.ship_key
+        self.ship.blockSignals(True)
+        self.ship.clear()
+        for key, label in ships:
+            self.ship.addItem(label, key)
+        self.set_ship(current)
+        self.ship.blockSignals(False)
+
     def set_ship(self, key: str) -> None:
         index = self.ship.findData(key)
         if index >= 0:

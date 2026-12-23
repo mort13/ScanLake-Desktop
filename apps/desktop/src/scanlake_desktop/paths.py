@@ -97,6 +97,11 @@ def updates_dir() -> Path:
     return path
 
 
+def ships_dir() -> Path:
+    """Ship profiles downloaded one ship at a time (ship_updates.py), used at once."""
+    return updates_dir() / "ships"
+
+
 def snapshots_dir() -> Path:
     path = data_dir() / "snapshots"
     path.mkdir(exist_ok=True)

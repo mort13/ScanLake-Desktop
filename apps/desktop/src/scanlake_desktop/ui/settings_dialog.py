@@ -288,9 +288,10 @@ class SettingsDialog(QDialog):
         overlay.start()
 
     def _reset_assets(self) -> None:
-        from scanlake_desktop import updates
+        from scanlake_desktop import ship_updates, updates
 
         updates.reset(paths.updates_dir())
+        ship_updates.reset(paths.ships_dir())
         QMessageBox.information(self, "Reset", "Restart ScanLake Desktop to use the installed set.")
 
     def _browse_export(self) -> None:
