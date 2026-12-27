@@ -38,6 +38,9 @@ _METRES = {"m": 1.0, "km": 1000.0}
 # cluster, planet, station) that places a scan on a map.
 _SYSTEM_ZONES = ("SolarSystem", "Root")
 
+# An area of a planet's surface, inside the planet's own zone (sector_ht_desert_001 on Nyx1)
+_SECTOR_ZONE = "sector"
+
 # The only zone inside the solar system this close to its origin is the vehicle's own frame
 # (the pilot sits ~10 m from the ship's origin); planets and asteroid fields are km across.
 VEHICLE_FRAME_M = 1000.0
@@ -129,6 +132,16 @@ class Position:
         none; None when only the vehicle's own frame was read."""
         frames = self.frames
         return frames[0] if frames else None
+
+    @property
+    def saved_zones(self) -> tuple[ZonePosition, ...]:
+        """The zones written to the `positions` file, in the order of the debug text: the
+        regional zone and any sector inside it. Empty without a regional zone."""
+        regional = self.regional_zone
+        if regional is None:
+            return ()
+        inside = self.zones[: self.zones.index(regional)]
+        return (*(z for z in inside if z.zone.lower().startswith(_SECTOR_ZONE)), regional)
 
     def summary(self) -> str:
         local = self.local_zone

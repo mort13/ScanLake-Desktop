@@ -97,11 +97,12 @@ _POSITION_VALUES: dict[str, Callable[[ZonePosition, CamDir], Value]] = {
 
 
 def _position_rows(columns: Sequence[str], capture: Capture) -> list[dict[str, Value]]:
-    """One row per capture: its regional zone (asteroid field, planet, station), else the solar
-    system's. The other Zone lines (the ship's own frame, the system frames around a local
-    zone) stay in the app for navigation. None without a position."""
+    """The capture's regional zone (asteroid field, planet, station), else the solar system's,
+    after a row for the sector of the planet when the ship was in one. The other Zone lines
+    (the ship's own frame, the system frames around a local zone) stay in the app for
+    navigation. No rows without a position."""
     position = capture.position
-    if position is None or (zone := position.regional_zone) is None:
+    if position is None:
         return []
     cam = position.cam_dir
     return [
@@ -110,6 +111,7 @@ def _position_rows(columns: Sequence[str], capture: Capture) -> list[dict[str, V
             else (_POSITION_VALUES[n](zone, cam) if n in _POSITION_VALUES else None)
             for n in columns
         }
+        for zone in position.saved_zones
     ]  # fmt: skip
 
 

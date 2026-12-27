@@ -659,6 +659,28 @@ def test_regional_zone(position: Position, regional: str | None) -> None:
     assert (found.zone if found else None) == regional
 
 
+SECTOR_LINE = ("sector_ht_desert_001", 1200.0, 300.0, 20.0)
+PLANET_LINE = ("Nyx1", 100500.0, 200500.0, 50100.0)
+
+
+@pytest.mark.parametrize(
+    ("position", "saved"),
+    [
+        (_zones(SHIP_LINE, SECTOR_LINE, PLANET_LINE, SYSTEM_LINE, ROOT_LINE),
+         [(1, SECTOR_LINE[0]), (2, "Nyx1")]),
+        (_zones(SECTOR_LINE, PLANET_LINE, SYSTEM_LINE), [(0, SECTOR_LINE[0]), (1, "Nyx1")]),
+        # the planet's line was not read: the sector is the regional zone, once
+        (_zones(SHIP_LINE, SECTOR_LINE, SYSTEM_LINE), [(1, SECTOR_LINE[0])]),
+        # any other zone inside the regional one is not saved
+        (_zones(SHIP_LINE, ("hangar_1", 1.0, 2.0, 3.0), PLANET_LINE, SYSTEM_LINE), [(2, "Nyx1")]),
+        (_zones(SHIP_LINE, SYSTEM_LINE, ROOT_LINE), [(1, SYSTEM_LINE[0])]),
+        (_zones(SHIP_LINE), []),
+    ],
+)  # fmt: skip
+def test_saved_zones(position: Position, saved: list[tuple[int, str]]) -> None:
+    assert [(z.index, z.zone) for z in position.saved_zones] == saved
+
+
 def test_positions_file(fmt_v3: ParquetFormat, profiles: dict[str, HudProfile]) -> None:
     cov = coverage(fmt_v3, slot_layout(profiles["mole"]))
     assert cov.complete  # the app fills every positions column itself
@@ -668,7 +690,12 @@ def test_positions_file(fmt_v3: ParquetFormat, profiles: dict[str, HudProfile]) 
         capture_id="c-3",
         position=_zones(SHIP_LINE, ("ab_mine_x", 1.0, 2.0, 3.0), SYSTEM_LINE, ROOT_LINE),
     )
-    captures = [in_open_space, replace(_capture(), capture_id="c-2"), in_field]
+    in_sector = replace(
+        _capture(),
+        capture_id="c-4",
+        position=_zones(SHIP_LINE, SECTOR_LINE, PLANET_LINE, SYSTEM_LINE, ROOT_LINE),
+    )
+    captures = [in_open_space, replace(_capture(), capture_id="c-2"), in_field, in_sector]
     files = {
         f.kind: f
         for f in build_batch(fmt_v3, cov, captures, IDENTITY, ROW_COLUMNS, session_id="s-1",
@@ -676,7 +703,7 @@ def test_positions_file(fmt_v3: ParquetFormat, profiles: dict[str, HudProfile]) 
     }  # fmt: skip
     assert files["positions"].filename == "u-1_positions_s-1_batch1.parquet"
     table = pq.read_table(io.BytesIO(files["positions"].data))
-    # one row per scan with a position: the regional zone, else the solar system's
+    # a scan's regional zone, else the solar system's, after the sector it was in
     rows = table.to_pylist()
     assert rows[0] == {
         "capture_id": "c-1", "zone_index": 2, "zone": "Root", "pos_x": -14427194596.0,
@@ -687,7 +714,9 @@ def test_positions_file(fmt_v3: ParquetFormat, profiles: dict[str, HudProfile]) 
         "capture_id": "c-3", "zone_index": 1, "zone": "ab_mine_x", "pos_x": 1.0, "pos_y": 2.0,
         "pos_z": 3.0, "cam_dir_x": None, "cam_dir_y": None, "cam_dir_z": None, "confidence": 1.0,
     }  # fmt: skip
-    assert len(rows) == 2
+    assert [(r["capture_id"], r["zone_index"], r["zone"], r["pos_x"]) for r in rows[2:]] == [
+        ("c-4", 1, "sector_ht_desert_001", 1200.0), ("c-4", 2, "Nyx1", 100500.0),
+    ]  # fmt: skip
     assert str(table.schema.field("zone_index").type) == "int32"
 
     plain = build_batch(fmt_v3, cov, [_capture()], IDENTITY, ROW_COLUMNS, session_id="s-1",
