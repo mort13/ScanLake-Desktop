@@ -5,8 +5,8 @@
     {
       "path": "format/format.json",
       "url": "https://gateway.scanlake.rocks/api/format",
-      "sha256": "bf52a389b6e42f23f98db19fdfe086b793fdfc7a8e9a9c081a59b2c4702e5561",
-      "size": 5025
+      "sha256": "c758d0594457f80db96b50c061b16c33e66f8eae35acf909fb358185f13066cd",
+      "size": 5205
     },
     {
       "path": "profiles/manifest.json",
