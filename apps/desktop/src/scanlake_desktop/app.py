@@ -200,6 +200,7 @@ class DesktopApp(QObject):
 
         self.hotkeys = HotkeyService()
         self.hotkeys.stage.connect(self.stage)
+        self.hotkeys.discard.connect(self.discard)
         self.hotkeys.save.connect(self.save)
         self.hotkeys.new_cluster.connect(self.new_cluster)
         self._bind_hotkeys()
@@ -347,6 +348,8 @@ class DesktopApp(QObject):
         )
 
         def assets_checked(result: object) -> None:
+            if self.stopped:
+                return
             if isinstance(result, updates.UpdateResult):
                 if result.status == "updated":
                     self.window.flash(
@@ -357,6 +360,8 @@ class DesktopApp(QObject):
                     log.info("asset update check: %s", result.message)
 
         def release_checked(result: object) -> None:
+            if self.stopped:
+                return
             if isinstance(result, tuple):
                 version, url = result
                 self.window.format_status.setText(
@@ -474,6 +479,8 @@ class DesktopApp(QObject):
         h = self.settings.hotkeys
         self.hotkeys.bind(h.stage, h.save, h.new_cluster)
         self.window.stage_button.setText(f"Stage ({h.stage.upper()})")
+        hold = f" (hold {h.stage.upper()})" if h.stage else ""
+        self.window.clear_button.setText(f"Discard{hold}")
         self.window.save_button.setText(f"Save ({h.save.upper()})")
 
     def _worker_config(self) -> WorkerConfig:
@@ -654,7 +661,7 @@ class DesktopApp(QObject):
     # -- actions --------------------------------------------------------------
 
     def stage(self) -> None:
-        """Stages the current values; again while staged: replaces them (Clear unstages)."""
+        """Stages the current values; again while staged: replaces them (`discard` unstages)."""
         restage = self.staged and self.editing is None
         state = self.last_state
         if state is None or not state.locked:
@@ -707,10 +714,15 @@ class DesktopApp(QObject):
         result = self.sessions.save(
             scan, rows, self.layout, self.cov, ship=self.ship.key,
             models=self.assets.model_versions(), editing=self.editing,
-            position=self.staged_position,
+            position=self.staged_position, others=self.crew.others_clusters(),
         )  # fmt: skip
         if result.duplicate:
-            self._fail("This scan is already saved in this session")
+            theirs = result.duplicate_of
+            self._fail(
+                "This scan is already saved in this session"
+                if theirs is None
+                else f"Already scanned: this rock is in {target_label_of(theirs)}"
+            )
             return
         if not result.saved:
             self.window.form.show_issues(result.issues)
@@ -726,6 +738,18 @@ class DesktopApp(QObject):
         deposit = scan.get("deposit")
         self.clear(keep_deposit=deposit.text if deposit else "")
         self._refresh_session()
+
+    def discard(self) -> None:
+        """The stage key was held: drops what is staged, unsaved, and shows the live values."""
+        if not self.staged:
+            self.window.flash("Nothing staged to discard")
+            self.overlay.flash("Nothing staged")
+            return
+        text = "Edit discarded" if self.editing is not None else "Scan discarded"
+        self.clear()
+        self.window.flash(text)
+        self.overlay.flash(text)
+        self._beep("stage")
 
     def _collect_crops(self, capture_id: str) -> None:
         """Dev mode: keep the staged ROI crops, labelled with the saved values, for training."""
@@ -775,7 +799,8 @@ class DesktopApp(QObject):
                 values=staged_by_roi(self.layout, self.window.form.cell_states()),
                 readings=self.staged_readings,
                 region=self.staged_region,
-                status=f"Staged · {keys.save.upper()} saves · {keys.stage.upper()} restages",
+                status=f"Staged · {keys.save.upper()} saves · {keys.stage.upper()} restages,"
+                " held discards",
             )
         )
 
@@ -1257,6 +1282,7 @@ class DesktopApp(QObject):
             return
         spots = self.crew.spots()
         self.window.map.set_crew(spots)
+        self.window.overview.map.set_crew(spots)
         room = self.crew.room
         where = {spot.user_id: spot.where for spot in spots}
         if room is not None:
@@ -1311,6 +1337,7 @@ class DesktopApp(QObject):
             self.nav_position_t = position_t
             self.window.overview.update_position(position)
             self.window.map.set_position(position)
+            self.window.overview.map.set_position(position)
             self.crew.publish_position(position)  # the others' maps, if shared
             if self.calibration is not None:
                 self.calibration.add(position, position_t)

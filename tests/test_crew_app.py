@@ -23,6 +23,7 @@ from scanlake_core.domain.crew import (
     position_to_wire,
 )
 from scanlake_core.domain.navigation import ClusterSummary
+from scanlake_core.domain.rocks import Rock, RockMaterial
 from scanlake_desktop.crew.controller import CrewController
 from scanlake_desktop.crew.room_worker import GONE, OFFLINE, ONLINE, RoomWorker
 from scanlake_desktop.db.database import Database
@@ -756,5 +757,92 @@ def test_app_without_a_crew_url_has_no_sharing(qtbot: Any, app_env: Path) -> Non
         app.invite_session()
         app.join_session()
         assert app.sessions.session is None and "turned off" in app.window.crew.state.text()
+    finally:
+        app.stop()
+
+
+def _stage(app: Any, mass: str = "11826") -> None:
+    """Stages a complete scan, as if F9 had read it."""
+    scan = {"deposit": "Gold", "mass": mass, "resistance": "12", "instability": "0.42",
+            "volume": "25.50"}  # fmt: skip
+    rows = [("Gold", "40.00", "500"), ("Inert Materials", "60.00", "0")]
+    app.staged = True
+    app.window.form.load(
+        {k: FieldValue.from_ocr(v, 0.99) for k, v in scan.items()},
+        [
+            {c: FieldValue.from_ocr(v, 0.99) for c, v in zip(("type", "amount", "quality"), row,
+                                                            strict=True)}
+            for row in rows
+        ],
+        "Staged scan",
+    )  # fmt: skip
+
+
+def test_app_refuses_a_rock_another_member_saved(
+    qtbot: Any, app_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = _shared_app(app_env, monkeypatch)
+    qtbot.addWidget(app.window)
+    monkeypatch.setattr(crew_client, "create_room", lambda *_, **__: CODE)
+    rock = Rock(11826.0, 25.5, 30.0, 9.0, (RockMaterial("Inert Materials", 60.0, 0.0),
+                                           RockMaterial("Gold", 40.0, 500.0)))  # fmt: skip
+    try:
+        app.invite_session()
+        qtbot.waitUntil(lambda: app.crew.shared, timeout=5000)
+        room: FakeWorker = app.crew.worker
+        me = app.settings.user_id
+        theirs = replace(_remote(), details=(rock,))
+        room.connect_with({
+            **_snapshot([_room_cluster(theirs, BOB)]), "you": me,
+            "members": [_member(BOB, "Bob"), _member(me, "Me")],
+        })  # fmt: skip
+        room.take()
+
+        _stage(app)
+        app.save()
+        assert app.sessions.captures() == [] and app.staged  # still there, to look at
+        said = app.window.statusBar().currentMessage()
+        assert said == "Already scanned: this rock is in Bob #7 · Gold"
+        room.connection_changed.emit(OFFLINE)  # what was last heard still counts
+        app.save()
+        assert app.sessions.captures() == []
+        app.discard()
+        assert not app.staged
+
+        # Another rock is saved, and the room gets it with its details
+        room.connect_with({**_snapshot([_room_cluster(theirs, BOB)]), "you": me})
+        room.take()
+        _stage(app, "900")
+        app.save()
+        (capture,) = app.sessions.captures()
+        (message,) = room.take()
+        assert [s["mass"] for s in message["upsert"][0]["scans"]] == [900]
+
+        # Editing a saved scan is never a duplicate, and Bob's rock gone means it can be saved
+        app.edit_capture(capture.capture_id)
+        app.save()
+        assert len(app.sessions.captures()) == 1 and not app.staged
+        room.message.emit({"t": "cluster_removed", "clusterId": "r"})
+        _stage(app)
+        app.save()
+        assert len(app.sessions.captures()) == 2
+    finally:
+        app.stop()
+
+
+def test_holding_the_stage_key_discards(qtbot: Any, app_env: Path) -> None:
+    app = _start_app(app_env)
+    qtbot.addWidget(app.window)
+    try:
+        assert app.window.clear_button.text() == "Discard (hold F9)"
+        app.hotkeys.discard.emit()  # nothing staged: says so
+        assert "Nothing staged" in app.window.statusBar().currentMessage()
+        app.start_session()
+        _stage(app)
+        app.hotkeys.discard.emit()
+        assert not app.staged and app.overlay.staged is None  # the live values show again
+        assert app.window.form.values()[0]["mass"].text == ""
+        assert app.sessions.captures() == []
+        assert app.window.statusBar().currentMessage() == "Scan discarded"
     finally:
         app.stop()

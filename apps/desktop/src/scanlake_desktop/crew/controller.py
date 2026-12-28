@@ -98,6 +98,10 @@ class CrewController(QObject):
         statuses = {cluster_id: status for cluster_id, (status, _) in self.statuses.items()}
         return crew.build_cards(self.own, statuses, self.room, self.target)
 
+    def others_clusters(self) -> list[ClusterSummary]:
+        """The other members' clusters, as last heard (also while the connection is down)."""
+        return [card.summary for card in self.cards() if not card.mine]
+
     def members(self) -> list[Member]:
         return list(self.room.members.values()) if self.room is not None else []
 
@@ -360,12 +364,12 @@ class CrewController(QObject):
             self._sent.pop(cluster_id, None)
             if room is not None:
                 room.clusters.pop(cluster_id, None)
-        for start in range(0, max(len(upsert), 1), 40):  # the room takes 50 per message
-            batch = [
-                {**wire, "status": self.statuses.get(wire["clusterId"], (crew.OPEN, False))[0]}
-                for wire in upsert[start : start + 40]
-            ]
-            self._send({"t": "clusters", "upsert": batch, "remove": remove if start == 0 else []})
+        marked = [
+            {**wire, "status": self.statuses.get(wire["clusterId"], (crew.OPEN, False))[0]}
+            for wire in upsert
+        ]
+        for i, batch in enumerate(list(crew.cluster_batches(marked)) or [[]]):
+            self._send({"t": "clusters", "upsert": batch, "remove": remove if i == 0 else []})
 
     # -- internals --------------------------------------------------------------------------
 

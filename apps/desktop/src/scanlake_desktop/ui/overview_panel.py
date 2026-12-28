@@ -3,7 +3,9 @@
 In a shared session the cards include the other members' clusters. They are ordered need
 help, on the way, open, done, then newest scan first. Clicking a card makes it the navigation
 target (clicking it again, or Stop, ends that); the box below shows the distance, offset,
-closing speed and ETA from the live position. Each card can be marked done or need help.
+closing speed and ETA from the live position. Each card can be marked done or need help, and
+lists its rocks in a window of its own. Beside the navigation, a small map shows the clusters,
+you and the crew.
 An Analyst can also pick an old scan on the Map tab: it is navigated to here without a card.
 """
 
@@ -40,43 +42,20 @@ from scanlake_core.domain.navigation import (
 )
 from scanlake_core.domain.position import Position
 from scanlake_desktop.ui.cluster_card import ClusterCard, format_scu
+from scanlake_desktop.ui.cluster_details import ClusterDetails
 from scanlake_desktop.ui.flow_layout import FlowArea
+from scanlake_desktop.ui.mini_map import MiniMap
+from scanlake_desktop.ui.readouts import (
+    STALE_S,
+    TURN_ON,
+    format_distance,
+    format_eta,
+    format_speed,
+)
 from scanlake_desktop.ui.style import set_state
 
 AGE_REFRESH_MS = 30_000  # how often the cards' "12 min ago" is brought up to date
-STALE_S = 3.0  # a position older than this no longer counts as live
-TURN_ON = "turn on the game's debug info (r_DisplayInfo)"
 NO_POSITION = f"No position: {TURN_ON}."
-
-
-def format_distance(metres: float) -> str:
-    if metres < 1000:
-        return f"{metres:.0f} m"
-    km = metres / 1000
-    if km < 10:
-        return f"{km:.2f} km"
-    if km < 1000:
-        return f"{km:.1f} km"
-    return f"{km:,.0f} km"
-
-
-def format_speed(closing: float | None) -> str:
-    if closing is None:
-        return "—"
-    if abs(closing) < 0.5:
-        return "holding"
-    arrow = "▼" if closing > 0 else "▲"
-    word = "closing" if closing > 0 else "opening"
-    return f"{arrow} {abs(closing):,.0f} m/s {word}"
-
-
-def format_eta(seconds: float | None) -> str:
-    if seconds is None:
-        return "—"
-    s = round(seconds)
-    if s >= 3600:
-        return f"{s // 3600} h {s % 3600 // 60:02d} min"
-    return f"{s // 60}:{s % 60:02d}"
 
 
 def format_course(degrees: float | None) -> str:
@@ -157,7 +136,15 @@ def target_label(summary: ClusterSummary) -> str:
     return crew.label(summary)
 
 
-__all__ = ["OverviewPanel", "format_scu", "target_label"]
+__all__ = [
+    "STALE_S",
+    "OverviewPanel",
+    "format_distance",
+    "format_eta",
+    "format_scu",
+    "format_speed",
+    "target_label",
+]
 
 
 class OverviewPanel(QWidget):
@@ -257,7 +244,15 @@ class OverviewPanel(QWidget):
         box.addWidget(self.title)
         box.addWidget(self.hint)
         box.addWidget(self.card_scroll, 1)
-        box.addWidget(nav)
+        self.map = MiniMap()
+        self.map.cluster_clicked.connect(self.show_details)
+        map_group = QGroupBox("Map")
+        QVBoxLayout(map_group).addWidget(self.map)
+        below = QHBoxLayout()
+        below.addWidget(nav, 1)
+        below.addWidget(map_group, 1)
+        box.addLayout(below)
+        self.details: ClusterDetails | None = None  # the open window with a cluster's rocks
 
         self.target_id: str | None = None
         # A target picked elsewhere (an old scan on the Map tab), with its heading
@@ -294,6 +289,7 @@ class OverviewPanel(QWidget):
                 widget = ClusterCard(card)
                 widget.clicked.connect(self.click)
                 widget.status_clicked.connect(self.status_changed.emit)
+                widget.details_clicked.connect(self.show_details)
                 self.cards[card.cluster_id] = widget
                 self.area.flow.addWidget(widget)
                 widget.show()
@@ -301,6 +297,8 @@ class OverviewPanel(QWidget):
             widget.set_stale(self.offline and not card.mine)
         self.area.flow.set_order([self.cards[card.cluster_id] for card in self.shown])
         self.area.fit()
+        self.map.set_clusters(self.shown)
+        self._refresh_details()
         if self.target_id is not None and self._summary(self.target_id) is None:
             self.clear_target()
         else:
@@ -330,6 +328,29 @@ class OverviewPanel(QWidget):
             self.cards[card.cluster_id].set_distance(
                 format_distance(frame.distance) if frame else "—"
             )
+
+    # -- a cluster's rocks --------------------------------------------------------------------
+
+    def show_details(self, cluster_id: str) -> None:
+        """Opens the window with a cluster's rocks (or shows this cluster in the open one)."""
+        summary = self._card_summary(cluster_id)
+        if summary is None:
+            return
+        if self.details is None:
+            self.details = ClusterDetails(self)
+        self.details.show_cluster(summary)
+        self.details.show()
+        self.details.raise_()
+
+    def _refresh_details(self) -> None:
+        """New scans show in the open window; it closes when its cluster is gone."""
+        if self.details is None or self.details.isHidden():
+            return
+        summary = self._card_summary(self.details.cluster_id)
+        if summary is None:
+            self.details.close()
+        else:
+            self.details.show_cluster(summary)
 
     def _refresh_ages(self) -> None:
         now = time.time()
@@ -372,6 +393,7 @@ class OverviewPanel(QWidget):
         if summary is None or summary is not self.external:
             self.external = None
         self._select(self.target_id)
+        self.map.set_target(summary)
         self.stop.setEnabled(summary is not None)
         if summary is None:
             self.target.setText("No target")

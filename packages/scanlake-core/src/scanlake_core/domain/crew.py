@@ -13,14 +13,16 @@ Wire protocol: `ScanLake Crew/shared/protocol.ts`. No Qt, no I/O.
 
 from __future__ import annotations
 
+import json
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from scanlake_core.domain.navigation import ClusterSummary
 from scanlake_core.domain.planet_map import LatLon, where
 from scanlake_core.domain.position import Position
+from scanlake_core.domain.rocks import Rock, rocks_from_wire, rocks_to_wire, same_rock
 
 PROTOCOL_VERSION = 1
 
@@ -40,6 +42,9 @@ ROLES: dict[str, str] = {
 NAME_MAX = 40  # the room's limit for a name, ship or crew
 ZONE_MAX = 100  # ... for a zone name
 POSITION_ZONES = 4  # ... for the zone frames of a ship position
+# A message with clusters: the room takes 50 of them and 65536 characters at most
+BATCH_CLUSTERS = 40
+BATCH_CHARS = 48_000
 YOU = "You"
 
 Wire = dict[str, Any]
@@ -116,6 +121,7 @@ def cluster_to_wire(summary: ClusterSummary) -> Wire:
         },
         "firstScan": summary.first_scan,
         "lastScan": summary.last_scan,
+        "scans": rocks_to_wire(summary.details),
     }
 
 
@@ -157,6 +163,7 @@ def summary_from_wire(wire: Mapping[str, Any], owner: str = "") -> ClusterSummar
         first_scan=_text(wire.get("firstScan")),
         last_scan=_text(wire.get("lastScan")),
         owner=owner,
+        details=rocks_from_wire(wire.get("scans")),
     )
 
 
@@ -171,6 +178,26 @@ def diff_clusters(
             upsert.append(wire)
     mine = {s.cluster_id for s in own}
     return upsert, [cluster_id for cluster_id in sent if cluster_id not in mine]
+
+
+def cluster_batches(wires: Iterable[Wire]) -> Iterator[list[Wire]]:
+    """The clusters in messages small enough for the room."""
+    batch: list[Wire] = []
+    size = 0
+    for wire in wires:
+        chars = len(json.dumps(wire))
+        if batch and (len(batch) == BATCH_CLUSTERS or size + chars > BATCH_CHARS):
+            yield batch
+            batch, size = [], 0
+        batch.append(wire)
+        size += chars
+    if batch:
+        yield batch
+
+
+def scanned_already(rock: Rock, clusters: Iterable[ClusterSummary]) -> ClusterSummary | None:
+    """The cluster in which someone saved this very rock, if any."""
+    return next((c for c in clusters if any(same_rock(rock, r) for r in c.details)), None)
 
 
 def position_to_wire(position: Position) -> Wire | None:

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from scanlake_core.domain.capture import Capture, FieldValue, Row, utc_timestamp
+from scanlake_core.domain.crew import scanned_already
+from scanlake_core.domain.navigation import ClusterSummary
 from scanlake_core.domain.position import Position
+from scanlake_core.domain.rocks import rock_of
 from scanlake_core.domain.validation import Issue, is_duplicate, validate
 from scanlake_core.format import Coverage, Source
 from scanlake_core.schema_map import SCANS, SlotLayout
@@ -18,6 +22,7 @@ class SaveResult:
     saved: bool
     issues: list[Issue] = field(default_factory=list)
     duplicate: bool = False
+    duplicate_of: ClusterSummary | None = None  # the other member's cluster that has it
     capture_id: str = ""
 
 
@@ -147,8 +152,11 @@ class SessionService:
         models: str = "",
         editing: Capture | None = None,
         position: Position | None = None,
+        others: Sequence[ClusterSummary] = (),
     ) -> SaveResult:
-        """Saves a new capture, or `editing` with new values (its position is kept)."""
+        """Saves a new capture, or `editing` with new values (its position is kept). A new one
+        is refused when it is saved already: here, or by another member of the shared session
+        (`others`: their clusters)."""
         if self.session is None:
             return SaveResult(False, [Issue("Start a session first")])
         issues = self.check(scan, rows, layout, cov, editing)
@@ -158,6 +166,10 @@ class SessionService:
         capture.position = editing.position if editing is not None else position
         if editing is None and is_duplicate(capture, self.captures(), layout.row_columns):
             return SaveResult(False, duplicate=True)
+        if editing is None:
+            theirs = scanned_already(rock_of(capture), others)
+            if theirs is not None:
+                return SaveResult(False, duplicate=True, duplicate_of=theirs)
         self.db.save_capture(capture, models)
         self.refresh()
         return SaveResult(True, capture_id=capture.capture_id)

@@ -87,6 +87,42 @@ def where(zone: str, x: float, y: float, z: float) -> tuple[str, str | None, Lat
     return f"in {zone} (not a planet or moon)", None, None
 
 
+MIN_MOVE_DEG = 0.005  # what counts as a move: 23 m on the smallest moons, 90 m on microTech
+
+
+class Courses:
+    """Which way each ship flies over its planet or moon, from where it was before: the map
+    turns the ships that way. Works without the camera angles, so for crewmates too."""
+
+    def __init__(self) -> None:
+        # ship -> (body, where the last move ended, its course)
+        self._ships: dict[str, tuple[str, LatLon, float | None]] = {}
+
+    def update(self, ship: str, body: str | None, at: LatLon | None) -> float | None:
+        """Takes a ship's position; its course on the map in degrees clockwise from up, or None
+        until it moved. A ship that stopped keeps its last course."""
+        if body is None or at is None:
+            self._ships.pop(ship, None)
+            return None
+        known = self._ships.get(ship)
+        if known is None or known[0] != body:
+            self._ships[ship] = (body, at, None)
+            return None
+        _, before, course = known
+        north = at[0] - before[0]
+        east = (at[1] - before[1] + 180.0) % 360.0 - 180.0  # the short way over ±180°
+        if math.hypot(north, east) < MIN_MOVE_DEG:
+            return course
+        course = math.degrees(math.atan2(east, north)) % 360.0
+        self._ships[ship] = (body, at, course)
+        return course
+
+    def keep(self, ships: Iterable[str]) -> None:
+        """Forgets every ship but these."""
+        wanted = set(ships)
+        self._ships = {ship: known for ship, known in self._ships.items() if ship in wanted}
+
+
 @dataclass(frozen=True)
 class ScanPosition:
     """One scan with a position in some zone (only planet and moon zones end up on the map)."""

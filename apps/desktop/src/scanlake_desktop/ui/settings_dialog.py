@@ -255,7 +255,10 @@ class SettingsDialog(QDialog):
         form.addRow("Stage the current scan", self.key_stage)
         form.addRow("Save", self.key_save)
         form.addRow("New rock (cluster)", self.key_cluster)
-        hint = QLabel("These work while the game has focus; the game still sees the key.")
+        hint = QLabel(
+            "These work while the game has focus; the game still sees the key. Hold the stage key "
+            "to discard what is staged."
+        )
         hint.setProperty("role", "hint")
         hint.setWordWrap(True)
         form.addRow(hint)

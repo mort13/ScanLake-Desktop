@@ -17,7 +17,8 @@ from scanlake_desktop.settings import Settings
 
 WELCOME = (
     "ScanLake Desktop reads the mining scan panel while you play and uploads the scans to "
-    "ScanLake. Press F9 when a scan is on screen, check the values, and press F10 to save. "
+    "ScanLake. Press F9 when a scan is on screen, check the values, and press F10 to save "
+    "(hold F9 to discard). "
     "Run Star Citizen in borderless window mode so the screen can be read."
 )
 

@@ -48,14 +48,15 @@ class MainWindow(QMainWindow):
         self.stage_button = QPushButton("Stage (F9)")
         self.save_button = QPushButton("Save (F10)")
         self.save_button.setDefault(True)
-        clear = QPushButton("Clear")
+        self.clear_button = QPushButton("Discard (hold F9)")
+        self.clear_button.setToolTip("Drops the staged scan without saving it")
         self.stage_button.clicked.connect(self.stage_clicked.emit)
         self.save_button.clicked.connect(self.save_clicked.emit)
-        clear.clicked.connect(self.clear_clicked.emit)
+        self.clear_button.clicked.connect(self.clear_clicked.emit)
         buttons = QHBoxLayout()
         buttons.addWidget(self.stage_button)
         buttons.addWidget(self.save_button)
-        buttons.addWidget(clear)
+        buttons.addWidget(self.clear_button)
         buttons.addStretch(1)
 
         right = QWidget()
@@ -82,6 +83,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.crew, "Crew")
         self.map = MapPanel()
         self.tabs.addTab(self.map, "Map")
+        # The Overview's small map shows the textures the Map tab has
+        self.overview.map.texture = self.map.texture
+        self.overview.map.texture_wanted.connect(self.map.want_texture)
+        self.map.texture_changed.connect(self.overview.map.redraw)
 
         central = QWidget()
         box = QVBoxLayout(central)

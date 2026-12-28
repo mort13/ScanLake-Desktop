@@ -493,11 +493,11 @@ def test_crew_shows_on_their_body_and_dims_when_old(qtbot: Any, db: Database) ->
     cy = CrewSpot("cy", "Cy", "", "in open space, not near a planet or moon", None, None, now)
     panel.pick("stanton4a")
     panel.set_crew([al, bo, cy])
-    diamond, label = panel.view.crew_items
-    assert (diamond.pos().x(), diamond.pos().y()) == scene_pos(90, 0)
+    ship, label = panel.view.crew_items
+    assert (ship.pos().x(), ship.pos().y()) == scene_pos(90, 0)
     assert isinstance(label, NameTag) and label.name == "<b>Al</b>"  # drawn as plain text
-    assert "&lt;b&gt;Al&lt;/b&gt;" in diamond.toolTip() and "MOLE" in diamond.toolTip()
-    assert diamond.pen().color() == QColor(style.CYAN)  # type: ignore[attr-defined]
+    assert "&lt;b&gt;Al&lt;/b&gt;" in ship.toolTip() and "MOLE" in ship.toolTip()
+    assert ship.pen().color() == QColor(style.CYAN)  # type: ignore[attr-defined]
     assert "crew (1)" in panel.legend.text()
     line = panel.crew_line.text()
     assert "&lt;b&gt;Al&lt;/b&gt;" in line and "open space" in line
@@ -506,9 +506,9 @@ def test_crew_shows_on_their_body_and_dims_when_old(qtbot: Any, db: Database) ->
 
     panel.crew_line.linkActivated.emit("stanton2b")  # Bo's body, Bo dimmed
     assert panel.body == "stanton2b"
-    (diamond, _) = panel.view.crew_items
-    assert diamond.pen().color() == QColor(style.TEXT_SUBTLE)  # type: ignore[attr-defined]
-    assert "position 5 min old" in diamond.toolTip()
+    (ship, _) = panel.view.crew_items
+    assert ship.pen().color() == QColor(style.TEXT_SUBTLE)  # type: ignore[attr-defined]
+    assert "position 5 min old" in ship.toolTip()
 
     panel.set_crew([])
     assert panel.view.crew_items == [] and not panel.crew_line.isVisibleTo(panel)

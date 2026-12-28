@@ -15,10 +15,12 @@ frame, and votes over several frames before you stage a scan.
   where the ship was. Positions stay on your computer unless you tick "Upload ship positions".
 - **Overview tab**: the session's clusters as cards. Click one to fly back to it: a ring over the
   game shows a dot that sits in the middle when you face the cluster (how the game's camera
-  angles work is built in: no calibration needed).
+  angles work is built in: no calibration needed). A card's **Rocks** button lists each rock's
+  mass, volume and materials, and a small map shows the clusters, you and the crew on the
+  planet or moon you are on.
 - **Map tab**: clusters with a position on a planet or moon, one dot per cluster on a
-  latitude/longitude map (wheel zooms, drag pans), and you: a diamond on the planet or moon
-  you are on (the map follows you there), else a line saying where you are. Everyone sees their
+  latitude/longitude map (wheel zooms, drag pans), and you: a small ship on the planet or
+  moon you are on, pointing where you fly (the map follows you there), else a line saying where you are. Everyone sees their
   own scans. Analysts (a role the admins give in the Dashboard; admins count as Analysts) also
   get the planet textures and everyone's uploaded scans, pulled from the Dashboard with the
   Discord login as they log in, and the **Old scans** list: pick a cluster (or click its dot),
@@ -28,7 +30,10 @@ frame, and votes over several frames before you stage a scan.
   kept in the data folder and deleted when the role goes; the uploads stay in memory.
 - **Shared sessions**: Share → Invite copies a link, the others paste it under Share → Join….
   Everyone in the session sees each other's clusters, can mark them done or need help, and sees
-  who is on the way where (Crew tab). Each member still uploads their own scans.
+  who is on the way where (Crew tab). Each member still uploads their own scans, and a rock
+  another member already saved (same mass, volume and materials) is refused.
+- **Hotkeys**: F9 stages the current scan, held it discards what is staged; F10 saves; Settings
+  → Hotkeys changes them and the one for a new rock cluster.
 - **Dev mode** (`--dev` or Settings → Advanced): profile/ROI editor, labelers, training, export.
 
 ## Layout

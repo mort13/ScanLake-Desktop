@@ -31,6 +31,7 @@ import numpy as np
 
 from scanlake_core.domain.capture import Capture
 from scanlake_core.domain.position import Position, ZonePosition, is_system_zone, zone_key
+from scanlake_core.domain.rocks import Rock, rock_of
 
 Vec = tuple[float, float, float]
 
@@ -55,6 +56,9 @@ class ClusterSummary:
     first_scan: str = ""  # ISO 8601 UTC of its oldest and newest scan
     last_scan: str = ""
     owner: str = ""  # who scanned it, in a shared session; "" for your own
+    # The rocks themselves, oldest first. Fewer than `rocks` where they are not known: an old
+    # scan from the uploads, or a member's app that does not send them.
+    details: tuple[Rock, ...] = ()
 
     @property
     def has_position(self) -> bool:
@@ -115,6 +119,7 @@ def summarize_clusters(
                 centres=centres,
                 first_scan=min(c.timestamp for c in scans),
                 last_scan=max(c.timestamp for c in scans),
+                details=tuple(rock_of(c) for c in sorted(scans, key=lambda c: c.timestamp)),
             )
         )
     return summaries

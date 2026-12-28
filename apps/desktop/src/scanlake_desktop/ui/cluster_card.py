@@ -1,5 +1,5 @@
 """One cluster of the Overview as a card: whose it is, what it holds, how far away it is, its
-status (done / need help) and who is on the way to it.
+status (done / need help), who is on the way to it, and a button that lists its rocks.
 
 Names and deposits of other members come from the network: every label is plain text.
 """
@@ -62,6 +62,7 @@ def _plain(text: str = "") -> QLabel:
 class ClusterCard(QFrame):
     clicked = Signal(str)  # cluster_id
     status_clicked = Signal(str, str)  # cluster_id, the status it should get
+    details_clicked = Signal(str)  # cluster_id: list its rocks
 
     def __init__(self, card: SharedCluster) -> None:
         super().__init__()
@@ -87,8 +88,12 @@ class ClusterCard(QFrame):
         self.enroute.setWordWrap(True)
         self.done = QPushButton("Done")
         self.help = QPushButton("Need help")
+        self.rocks = QPushButton("Rocks")
+        self.rocks.setToolTip("What each rock of this cluster holds")
+        self.rocks.clicked.connect(lambda: self.details_clicked.emit(self.cluster_id))
         for button in (self.done, self.help):
             button.setCheckable(True)
+        for button in (self.done, self.help, self.rocks):
             button.setCursor(Qt.CursorShape.ArrowCursor)
         self.done.clicked.connect(lambda: self._status(DONE))
         self.help.clicked.connect(lambda: self._status(NEED_HELP))
@@ -102,6 +107,7 @@ class ClusterCard(QFrame):
         buttons = QHBoxLayout()
         buttons.addWidget(self.done)
         buttons.addWidget(self.help)
+        buttons.addWidget(self.rocks)
         box = QVBoxLayout(self)
         box.setContentsMargins(10, 8, 10, 8)
         box.setSpacing(3)
