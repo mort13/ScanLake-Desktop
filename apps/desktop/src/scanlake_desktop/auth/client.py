@@ -3,7 +3,7 @@
 GET    /desktop/authorize   (opened in the browser, see login.py)
 POST   /desktop/token       code + PKCE verifier -> {access_token, token_type, expires_in}
 GET    /api/me              401 = not logged in (token unknown or expired)
-POST   /api/me/user-ids     {userId}           409 = owned by another account, 422 = limit
+POST   /api/me/user-ids     {userId, idKey}    409 = another account's or device's, 422 = limit
 PUT    /api/me/profile      {userName, org}
 POST   /logout              ends this desktop session only
 DELETE /api/me              unlinks Discord (account, IDs, all sessions)
@@ -34,8 +34,8 @@ class NotLoggedIn(AuthError):
 
 
 class UserIdConflict(AuthError):
-    def __init__(self) -> None:
-        super().__init__("This ScanLake ID is already linked to another Discord account")
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message or "This ScanLake ID is already linked to another Discord account")
 
 
 class UserIdLimit(AuthError):
@@ -128,10 +128,10 @@ class AuthClient:
         except NotLoggedIn:
             return None
 
-    def link_user_id(self, token: str, user_id: str) -> Me:
-        return Me.from_json(
-            self._send("POST", "/api/me/user-ids", token=token, json={"userId": user_id}).json()
-        )
+    def link_user_id(self, token: str, user_id: str, id_key: str) -> Me:
+        """Link the ID (or find it linked) and let the device with this key upload under it."""
+        body = {"userId": user_id, "idKey": id_key}
+        return Me.from_json(self._send("POST", "/api/me/user-ids", token=token, json=body).json())
 
     def put_profile(self, token: str, user_name: str, org: str) -> Me:
         body = {"userName": user_name[:64], "org": org[:64]}
@@ -160,13 +160,18 @@ class AuthClient:
         if status == 401:
             raise NotLoggedIn("not logged in")
         if status == 409:
-            raise UserIdConflict()
+            raise UserIdConflict(_error_text(response))
         if status == 422:
             raise UserIdLimit()
         if status >= 500:
             raise AuthUnavailable(f"login service error {status}")
-        try:
-            detail = response.json().get("error", "")
-        except ValueError:
-            detail = ""
+        detail = _error_text(response)
         raise AuthError(f"login service refused the request ({status} {detail})".strip())
+
+
+def _error_text(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    return str(body.get("error") or "") if isinstance(body, dict) else ""

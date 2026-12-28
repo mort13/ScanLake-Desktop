@@ -185,7 +185,11 @@ class DesktopApp(QObject):
         self.worker.backend_resolved.connect(self._remember_backend)
         self.worker.start()
 
-        self.store = StoreClient(self.endpoints.store, user_agent=f"ScanLakeDesktop/{self.version}")
+        self.store = StoreClient(
+            self.endpoints.store,
+            user_agent=f"ScanLakeDesktop/{self.version}",
+            id_key=self.settings.id_key,
+        )
         self.uploader = UploadWorker(
             paths.database_file(),
             self.store,
@@ -207,11 +211,18 @@ class DesktopApp(QObject):
         self.account = AccountController(
             AuthClient(self.endpoints.auth, user_agent=f"ScanLakeDesktop/{self.version}"),
             TokenStore(self.endpoints.auth),
-            lambda: LocalProfile(self.settings.user_id, self.settings.user_name, self.settings.org),
+            lambda: LocalProfile(
+                self.settings.user_id,
+                self.settings.user_name,
+                self.settings.org,
+                self.settings.id_key,
+            ),
             lambda: any(s.scans for s in self.db.sessions()),
         )
         self.account.changed.connect(self._show_account)
         self.account.profile_changed.connect(self._apply_account_profile)
+        # Uploads refused for want of a login can go out now
+        self.account.registered.connect(lambda: self.uploader.wake(force=True))
         self.account.message.connect(lambda text: self.window.flash(text, 10000))
         self.account_dialog = None
         self.map_controller = MapController(

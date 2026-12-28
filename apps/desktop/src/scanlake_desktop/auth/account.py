@@ -29,6 +29,7 @@ class AccountController(QObject):
     changed = Signal()
     profile_changed = Signal(object, object)  # before: LocalProfile, after: LocalProfile
     message = Signal(str)
+    registered = Signal()  # logged in and this PC may upload under the account's ID
 
     def __init__(
         self,
@@ -140,6 +141,7 @@ class AccountController(QObject):
         if result.changed(before):
             self.profile_changed.emit(before, result.profile)
         self._set(me=result.me, notice=result.notice, busy="")
+        self.registered.emit()
 
     def _logged_in(self, result: Any) -> None:
         self.login_url = ""
