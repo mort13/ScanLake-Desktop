@@ -1,7 +1,10 @@
 """ScanLake Store client: session tokens and batch uploads (same requests as the web app).
 
-    POST /api/session {userId, sessionId}      -> {token, expiresAt}   (10 per IP per hour)
-    POST /api/upload  multipart, Bearer token  -> {ok, keys}           (100 per user per hour)
+    POST /api/session {userId, sessionId, idKey} -> {token, expiresAt}   (10 per IP per hour)
+    POST /api/upload  multipart, Bearer token    -> {ok, keys}           (100 per user per hour)
+
+A user ID linked to Discord needs the key of a device its owner logged in on; without it both
+answer 401, which is not permanent: the batch goes out after logging in.
 
 Tokens are cached per (userId, sessionId) until shortly before they expire, so a long session
 costs one token. Every failure raises `StoreError` saying whether a retry can help.
@@ -49,6 +52,7 @@ class StoreClient:
     base_url: str = DEFAULT_STORE
     user_agent: str = "ScanLakeDesktop"
     timeout: float = 60.0
+    id_key: str = field(default="", repr=False)  # this install's device key
     http: httpx.Client | None = None
     _tokens: dict[tuple[str, str], tuple[str, float]] = field(default_factory=dict, init=False)
 
@@ -64,9 +68,10 @@ class StoreClient:
         cached = self._tokens.get((user_id, session_id))
         if cached and cached[1] - TOKEN_MARGIN_S > time.time():
             return cached[0]
-        response = self._send(
-            "POST", "/api/session", json={"userId": user_id, "sessionId": session_id}
-        )
+        request = {"userId": user_id, "sessionId": session_id}
+        if self.id_key:
+            request["idKey"] = self.id_key
+        response = self._send("POST", "/api/session", json=request)
         body = response.json()
         expires = _parse_time(body.get("expiresAt")) or time.time() + 3600
         self._tokens[(user_id, session_id)] = (body["token"], expires)

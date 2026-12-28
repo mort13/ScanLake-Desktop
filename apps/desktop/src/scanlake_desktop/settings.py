@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import tempfile
 import uuid
 from dataclasses import dataclass
@@ -45,6 +46,9 @@ class Settings(BaseModel):
     schema_version: int = SCHEMA_VERSION
     # Identity (the userId is the anonymous ScanLake id; Discord login can replace it)
     user_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    # This install's private device key: an ID linked to Discord takes uploads only from devices
+    # its owner logged in on. Kept beside the ID so that both are lost or copied together.
+    id_key: str = Field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
     user_name: str = ""
     org: str = ""
     # Capture
@@ -101,7 +105,7 @@ def load_settings(path: Path | None = None) -> Settings:
         save_settings(settings, path)
         return settings
     try:
-        return Settings.model_validate_json(path.read_text(encoding="utf-8"))
+        settings = Settings.model_validate_json(path.read_text(encoding="utf-8"))
     except (ValidationError, ValueError) as err:
         backup = path.with_suffix(".invalid.json")
         path.replace(backup)
@@ -109,6 +113,9 @@ def load_settings(path: Path | None = None) -> Settings:
         settings = Settings()
         save_settings(settings, path)
         return settings
+    if "id_key" not in settings.model_fields_set:  # a file from before device keys
+        save_settings(settings, path)
+    return settings
 
 
 def save_settings(settings: Settings, path: Path | None = None) -> None:

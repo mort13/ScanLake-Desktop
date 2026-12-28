@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import threading
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -131,12 +132,16 @@ class StubClient(AuthClient):
     def __init__(self, me: Me, conflict: bool = False) -> None:
         self.me_value, self.conflict = me, conflict
         self.linked: list[str] = []
+        self.keys: list[str] = []
         self.pushed: list[tuple[str, str]] = []
 
-    def link_user_id(self, token: str, user_id: str) -> Me:
-        if self.conflict:
+    def link_user_id(self, token: str, user_id: str, id_key: str) -> Me:
+        if self.conflict and user_id not in self.me_value.user_ids:
             raise UserIdConflict()
         self.linked.append(user_id)
+        self.keys.append(id_key)
+        if user_id in self.me_value.user_ids:
+            return self.me_value
         primary = self.me_value.primary_user_id or user_id
         self.me_value = replace(self.me_value, primary_user_id=primary,
                                 user_ids=(*self.me_value.user_ids, user_id))  # fmt: skip
@@ -150,9 +155,9 @@ class StubClient(AuthClient):
 
 def test_reconcile_first_login_links_and_pushes_profile() -> None:
     client = StubClient(ME)
-    local = LocalProfile(LOCAL_ID, "Mort13", "RoseCorp")
+    local = LocalProfile(LOCAL_ID, "Mort13", "RoseCorp", "KEY")
     result = reconcile(client, "T", ME, local, has_local_data=False)
-    assert client.linked == [LOCAL_ID]
+    assert client.linked == [LOCAL_ID] and client.keys == ["KEY"]
     assert result.profile == local  # the local ID became the primary
     assert client.pushed == [("Mort13", "RoseCorp")]
 
@@ -160,9 +165,11 @@ def test_reconcile_first_login_links_and_pushes_profile() -> None:
 def test_reconcile_adopts_primary_and_skips_fresh_id() -> None:
     me = replace(ME, primary_user_id=PRIMARY, user_ids=(PRIMARY,), user_name="Mort", org="Rose")
     client = StubClient(me)
-    result = reconcile(client, "T", me, LocalProfile(LOCAL_ID, "", ""), has_local_data=False)
-    assert client.linked == []  # an unused fresh ID is not linked
-    assert result.profile == LocalProfile(PRIMARY, "Mort", "Rose")
+    local = LocalProfile(LOCAL_ID, "", "", "KEY")
+    result = reconcile(client, "T", me, local, has_local_data=False)
+    # an unused fresh ID is not linked; this PC is registered for the primary one
+    assert client.linked == [PRIMARY] and client.keys == ["KEY"]
+    assert result.profile == LocalProfile(PRIMARY, "Mort", "Rose", "KEY")
     assert result.changed(LocalProfile(LOCAL_ID, "", ""))
 
 
@@ -172,6 +179,19 @@ def test_reconcile_links_used_id_and_reports_conflict() -> None:
     result = reconcile(client, "T", me, LocalProfile(LOCAL_ID, "A", "B"), has_local_data=True)
     assert result.notice and "another Discord account" in result.notice
     assert result.profile.user_id == PRIMARY
+    assert client.linked == [PRIMARY]
+
+
+def test_reconcile_says_when_this_pc_could_not_be_registered() -> None:
+    class Down(StubClient):
+        def link_user_id(self, token: str, user_id: str, id_key: str) -> Me:
+            raise AuthUnavailable("down")
+
+    me = replace(ME, primary_user_id=LOCAL_ID, user_ids=(LOCAL_ID,), user_name="M", org="R")
+    local = LocalProfile(LOCAL_ID, "M", "R", "KEY")
+    result = reconcile(Down(me), "T", me, local, has_local_data=True)
+    assert result.notice and "could not be registered" in result.notice
+    assert result.profile == local
 
 
 @respx.mock
@@ -186,9 +206,14 @@ def test_client_error_mapping() -> None:
         client.me("T")
     with pytest.raises(AuthUnavailable):
         client.me("T")
-    respx.post(f"{base}/api/me/user-ids").mock(return_value=httpx.Response(409))
-    with pytest.raises(UserIdConflict):
-        client.link_user_id("T", LOCAL_ID)
+    link = respx.post(f"{base}/api/me/user-ids").mock(
+        side_effect=[httpx.Response(409), httpx.Response(409, json={"error": "other device"})]
+    )
+    with pytest.raises(UserIdConflict, match="another Discord account"):
+        client.link_user_id("T", LOCAL_ID, "KEY")
+    with pytest.raises(UserIdConflict, match="other device"):
+        client.link_user_id("T", LOCAL_ID, "KEY")
+    assert json.loads(link.calls.last.request.content) == {"userId": LOCAL_ID, "idKey": "KEY"}
     respx.post(f"{base}/logout").mock(return_value=httpx.Response(401))
     client.logout("T")  # an expired token is already logged out
     respx.delete(f"{base}/api/me").mock(return_value=httpx.Response(401))

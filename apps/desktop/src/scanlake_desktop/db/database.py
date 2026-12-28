@@ -571,10 +571,10 @@ class Database:
         )  # fmt: skip
 
     def retry_failed(self) -> None:
-        """Puts permanently failed batches back in the queue (after the cause was fixed)."""
+        """Queues failed batches again and tries waiting ones now (the cause was fixed)."""
         self._db.execute(
             "UPDATE upload_batches SET status = 'pending', next_attempt_at = 0"
-            " WHERE status = 'failed'"
+            " WHERE status IN ('failed', 'pending')"
         )
 
     def upload_summary(self) -> UploadSummary:

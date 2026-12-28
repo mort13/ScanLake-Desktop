@@ -19,6 +19,7 @@ from scanlake_core.profile.model import HudProfile
 from scanlake_core.schema_map import SlotLayout, slot_layout
 from scanlake_desktop.db.database import Database
 from scanlake_desktop.services.session_service import SessionService
+from scanlake_desktop.settings import load_settings
 from scanlake_desktop.upload.uploader import Uploader
 from scanlake_io.store_client import StoreClient, StoreError
 
@@ -259,6 +260,44 @@ def test_rate_limit_and_expired_token(
     assert session_route.call_count == 2  # the 401 fetched a fresh token
     [batch] = db.due_batches(time.time() + 10**6)
     assert batch.attempts == 1 and batch.next_attempt_at >= before + 900
+
+
+@respx.mock
+def test_a_batch_refused_for_want_of_a_login_waits_and_goes_out_after_it(
+    db: Database, layout: SlotLayout, fmt: ParquetFormat, tmp_path: Path
+) -> None:
+    service = _service(db)
+    service.save(*_values(), layout, coverage(fmt, layout), ship="mole")
+    service.queue_upload()
+    refused = {"error": "This ID belongs to a Discord account. Log in to upload."}
+    session = respx.post(f"{STORE}/api/session").mock(
+        return_value=httpx.Response(401, json=refused)
+    )
+    uploader = _uploader(db, fmt, tmp_path)
+    uploader.store.id_key = "KEY"
+
+    [outcome] = uploader.run_due()
+    assert not outcome.ok and "Log in to upload" in outcome.message
+    assert json.loads(session.calls.last.request.content)["idKey"] == "KEY"
+    assert db.upload_summary().failed_batches == 0  # waiting, not given up
+    assert db.due_batches() == []
+
+    _mock_session(respx.mock)
+    respx.post(f"{STORE}/api/upload").mock(return_value=httpx.Response(200, json={"keys": []}))
+    db.retry_failed()  # what logging in does
+    [outcome] = uploader.run_due()
+    assert outcome.ok
+
+
+def test_settings_from_before_device_keys_get_one_and_keep_it(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"user_id": USER, "user_name": "Mort"}), encoding="utf-8")
+
+    first = load_settings(path)
+
+    assert first.user_id == USER and re.fullmatch(r"[A-Za-z0-9_-]{43}", first.id_key)
+    assert load_settings(path).id_key == first.id_key
+    assert first.id_key not in repr(first)
 
 
 def test_store_error_classification() -> None:
