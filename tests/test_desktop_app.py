@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from scanlake_core.domain.position import parse_position
+from scanlake_core.preprocess import MIN_CONTRAST
 from scanlake_core.profile.model import HudProfile
 from scanlake_core.vision.anchors import load_templates
 from tests.conftest import ASSETS
@@ -42,7 +43,9 @@ def _hud_frame(hud: HudProfile, engine: object) -> np.ndarray:
         if roi.recognition_mode == "word_cnn":
             image = _pick_word(engine, words.pop(), rng)  # type: ignore[arg-type]
         else:
-            image = _pick_strips(engine, PATTERNS[columns[roi.name]], 1, rng)[0]  # type: ignore[arg-type]
+            strips = _pick_strips(engine, PATTERNS[columns[roi.name]], 8, rng)  # type: ignore[arg-type]
+            # Not white on snow: near the contrast limit, shrinking it into the ROI blanks it
+            image = next(s for s in strips if int(np.ptp(s)) >= MIN_CONTRAST + 50)
         x, y = round(20 + roi.ref_x), round(20 + roi.ref_y)
         resized = cv2.resize(image, (roi.width, roi.height), interpolation=cv2.INTER_AREA)
         frame[y : y + roi.height, x : x + roi.width] = cv2.cvtColor(resized, cv2.COLOR_GRAY2BGR)

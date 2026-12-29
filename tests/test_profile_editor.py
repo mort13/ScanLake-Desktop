@@ -54,11 +54,13 @@ def test_add_roi_into_composition_row() -> None:
 
 def test_user_override_replaces_bundled_profile(tmp_path: Path) -> None:
     profile = EditableProfile.load("mole", MOLE)
+    bundled = profile.roi("mass")["ref_x"]
+    assert bundled != 130.0
     profile.update_roi("mass", ref_x=130.0)
     profile.save(tmp_path)
     ships = AssetSet(ASSETS, tmp_path).ships()
     assert ships["mole"].hud.main.roi("mass").ref_x == 130.0  # type: ignore[union-attr]
-    assert AssetSet(ASSETS).ships()["mole"].hud.main.roi("mass").ref_x == 123.0  # type: ignore[union-attr]
+    assert AssetSet(ASSETS).ships()["mole"].hud.main.roi("mass").ref_x == bundled  # type: ignore[union-attr]
 
     # An edited anchor template in the overrides folder wins as well
     (tmp_path / "anchors").mkdir()

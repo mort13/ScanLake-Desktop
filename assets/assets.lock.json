@@ -17,8 +17,8 @@
     {
       "path": "profiles/mole_relative_anchors_crnn.json",
       "url": "https://capture.scanlake.rocks/profiles/mole_relative_anchors_crnn.json",
-      "sha256": "425ddbaa4404910b0133e930c792e70b23a1814360ecf287174d4cf88e578894",
-      "size": 19877
+      "sha256": "8798635f87339293c4604f41d643b8ac3737ea1ee30d7a4759a08c4676f9c4ae",
+      "size": 20041
     },
     {
       "path": "profiles/golem_relative_anchors_crnn.json",
@@ -55,6 +55,30 @@
       "url": "https://capture.scanlake.rocks/anchors/auto.png",
       "sha256": "94c2ca82733805740b3835eb99603ad67b0a86cdbbc96e18d1c0c63ed5efadcd",
       "size": 2175
+    },
+    {
+      "path": "anchors/mole2_scan.png",
+      "url": "https://capture.scanlake.rocks/anchors/mole2_scan.png",
+      "sha256": "73e7ea418972dddc31b94bdf6d3778fcd32323ee1f6de5f6ae52080af3f3acb5",
+      "size": 4678
+    },
+    {
+      "path": "anchors/mole2_composition.png",
+      "url": "https://capture.scanlake.rocks/anchors/mole2_composition.png",
+      "sha256": "45a2d46037349017f216991da26764e12e41956a44d35661c1f8cc9e3616a60e",
+      "size": 4387
+    },
+    {
+      "path": "anchors/mole2_auto.png",
+      "url": "https://capture.scanlake.rocks/anchors/mole2_auto.png",
+      "sha256": "5c4d9e7327191085678f7f08eac578d319d7a84d357939af34334001926dcfb1",
+      "size": 2310
+    },
+    {
+      "path": "anchors/mole2_cargo.png",
+      "url": "https://capture.scanlake.rocks/anchors/mole2_cargo.png",
+      "sha256": "cf58f416dcab73813ebc26d73196241101988db01d863864a0f099378a8444de",
+      "size": 2950
     },
     {
       "path": "anchors/golem_scan.jpg",

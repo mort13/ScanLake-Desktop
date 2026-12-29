@@ -52,7 +52,8 @@ def test_locates_and_draws(editor) -> None:  # type: ignore[no-untyped-def]
 
 def test_move_select_and_save(editor, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     editor.select_roi("mass")
-    assert editor.f_w.value() == 41 and editor.f_column.currentText() == "mass"
+    assert editor.f_w.value() == editor.profile.roi("mass")["width"]
+    assert editor.f_column.currentText() == "mass"
     # The canvas reports the new top-left in frame pixels; offset (30, 25) at scale 1
     editor._roi_moved("mass", 30 + 133.0, 25 + 78.0)
     assert editor.profile.roi("mass")["ref_x"] == pytest.approx(133.0, abs=0.6)

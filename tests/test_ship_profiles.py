@@ -128,10 +128,10 @@ def test_entry_lists_the_profile_and_its_anchors(tmp_path: Path) -> None:
 
 def test_entry_refuses_a_broken_ship(tmp_path: Path) -> None:
     profile = _edited_mole(tmp_path)
-    with pytest.raises(ShipIndexError, match="scan.png is in none"):
+    with pytest.raises(ShipIndexError, match="mole2_scan.png is in none"):
         build_entry("mole", "Mole", profile, [tmp_path / "anchors"])
     (tmp_path / "anchors").mkdir()
-    (tmp_path / "anchors" / "scan.png").write_bytes(b"not a png")
+    (tmp_path / "anchors" / "mole2_scan.png").write_bytes(b"not a png")
     with pytest.raises(ShipIndexError, match="not an image"):
         build_entry("mole", "Mole", profile, [tmp_path / "anchors", ASSETS / "anchors"])
     profile.write_text("{}", encoding="utf-8")
