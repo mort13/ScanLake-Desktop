@@ -33,9 +33,14 @@ OutputBaseFilename={#OutputName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; The app's own mark in place of Inno Setup's pictures (packaging\make_icon.py draws them)
+SetupIconFile=scanlake.ico
+WizardSmallImageFile=wizard-small.png
+WizardImageFile=wizard.png
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayName=ScanLake Desktop
+UninstallDisplayIcon={app}\ScanLake Desktop.exe
 CloseApplications=yes
 
 [Files]

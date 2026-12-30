@@ -76,6 +76,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="ScanLake Desktop",
+    icon=str(ROOT / "packaging" / "installer" / "scanlake.ico"),  # made by make_icon.py
     console=False,
     disable_windowed_traceback=False,
     upx=False,

@@ -1,7 +1,7 @@
 """The amber CRT terminal theme of the ScanLake web pages, for the app's windows.
 
 `apply_theme` sets it up once for the whole application: the two fonts of the web pages
-(bundled in resources/fonts), a palette, a style sheet, the ◈ logo as the window icon and
+(bundled in resources/fonts), a palette, a style sheet, the logo as the window icon and
 title bars in the theme's colours. `CrtOverlay` lays the scanlines over a window.
 """
 
@@ -36,11 +36,24 @@ log = logging.getLogger(__name__)
 RESOURCES = Path(__file__).resolve().parent.parent / "resources"
 FONT_FILES = ("VT323-Regular.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexMono-SemiBold.ttf")
 FONT_POINTS = 9.0
-# favicon.svg of the web pages: ◈ on a 16 px grid
+# favicon.svg of the web pages (a rock above the lake, its reflection broken into scan lines) on a
+# 16 px grid; Desktop's own touch is the water in the contrast colour
 LOGO = (
-    "M7 1h2v1h1v1h1v1h1v1h1v1h1v1h1v2h-1v1h-1v1h-1v1h-1v1h-1v1h-1v1H7v-1H6v-1H5v-1H4v-1H3v-1H2V9H1"
-    "V7h1V6h1V5h1V4h1V3h1V2h1zM7 3h2v1h1v1h1v1h1v1h1v2h-1v1h-1v1h-1v1h-1v1H7v-1H6v-1H5v-1H4V9H3V7"
-    "h1V6h1V5h1V4h1zM7 5h2v1h1v1h1v2h-1v1h-1v1H7v-1H6V9H5V7h1V6h1z"
+    (
+        style.AMBER_HI,
+        "M6 2h1v1h-1zM5 3h2v1h-2zM5 4h2v1h-2zM4 5h3v1h-3zM4 6h3v1h-3zM11 6h1v1h-1z"
+        "M3 7h4v1h-4zM10 7h2v1h-2zM1 8h6v1h-6zM10 8h2v1h-2z",
+    ),
+    (
+        style.AMBER,
+        "M7 2h1v1h-1zM7 3h2v1h-2zM7 4h2v1h-2zM7 5h3v1h-3zM7 6h3v1h-3zM12 6h1v1h-1z"
+        "M7 7h3v1h-3zM12 7h2v1h-2zM7 8h3v1h-3zM12 8h3v1h-3z",
+    ),
+    (
+        style.CYAN,
+        "M1 10h6v1h-6zM8 10h7v1h-7zM3 12h4v1h-4zM8 12h2v1h-2zM11 12h2v1h-2zM4 14h2v1h-2z"
+        "M7 14h3v1h-3z",
+    ),
 )
 
 STYLESHEET = Template("""
@@ -300,12 +313,11 @@ def app_font() -> QFont:
     return font
 
 
-def logo_icon() -> QIcon:
-    """The ◈ mark on its dark tile, kept on the pixel grid at every size."""
+def logo_path(drawing: str) -> QPainterPath:
+    """One colour's part of the logo, from its SVG path data."""
     path = QPainterPath()
-    path.setFillRule(Qt.FillRule.OddEvenFill)
     x = y = 0.0
-    for command, numbers in re.findall(r"([MhvHVz])([-\d ]*)", LOGO):
+    for command, numbers in re.findall(r"([MhvHVz])([-\d ]*)", drawing):
         values = [float(v) for v in numbers.split()]
         if command == "M":
             x, y = values
@@ -318,13 +330,20 @@ def logo_icon() -> QIcon:
             else:
                 y = values[0] + (y if command == "v" else 0.0)
             path.lineTo(x, y)
+    return path
+
+
+def logo_icon() -> QIcon:
+    """The mark on its dark tile, kept on the pixel grid at every size."""
+    parts = [(QColor(colour), logo_path(drawing)) for colour, drawing in LOGO]
     icon = QIcon()
     for size in (16, 32, 48, 64, 128, 256):
         pixmap = QPixmap(size, size)
         pixmap.fill(QColor(style.BG))
         painter = QPainter(pixmap)
         painter.scale(size / 16, size / 16)
-        painter.fillPath(path, QColor(style.AMBER_HI))
+        for colour, path in parts:
+            painter.fillPath(path, colour)
         painter.end()
         icon.addPixmap(pixmap)
     return icon

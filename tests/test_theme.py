@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSize
-from PySide6.QtGui import QFontDatabase, QPalette
+from PySide6.QtGui import QFontDatabase, QImageReader, QPalette
 from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 
@@ -53,14 +53,32 @@ def test_the_palette_is_the_pages_amber_on_black() -> None:
     assert disabled.name() == style.INK_3
 
 
-def test_logo_is_the_pages_favicon(qtbot: Any) -> None:
+def test_logo_is_the_rock_above_ice_blue_water(qtbot: Any) -> None:
     from scanlake_desktop.ui import style, theme
 
     image = theme.logo_icon().pixmap(QSize(16, 16), 1.0).toImage()
     assert image.pixelColor(0, 0).name() == style.BG
-    assert image.pixelColor(7, 1).name() == style.AMBER_HI  # the outline's top
-    assert image.pixelColor(7, 3).name() == style.BG  # the gap
-    assert image.pixelColor(7, 7).name() == style.AMBER_HI  # the solid diamond inside
+    assert image.pixelColor(6, 2).name() == style.AMBER_HI  # the peak's lit side
+    assert image.pixelColor(7, 2).name() == style.AMBER  # and its other side
+    assert image.pixelColor(7, 9).name() == style.BG  # the gap above the water
+    assert image.pixelColor(1, 10).name() == style.CYAN  # the water
+    assert image.pixelColor(7, 10).name() == style.BG  # broken by the shimmer
+
+
+def test_the_windows_icon_is_the_logo_at_every_size(qtbot: Any) -> None:
+    """packaging/make_icon.py's output, which the exe and the installer carry."""
+    from scanlake_desktop.ui import theme
+
+    path = Path(__file__).parent.parent / "packaging" / "installer" / "scanlake.ico"
+    reader = QImageReader(str(path))
+    sizes = []
+    for index in range(reader.imageCount()):
+        reader.jumpToImage(index)
+        image = reader.read()
+        sizes.append(image.width())
+        drawn = theme.logo_icon().pixmap(image.size(), 1.0).toImage()
+        assert image.convertToFormat(drawn.format()) == drawn
+    assert sizes == [16, 32, 48, 64, 128, 256]
 
 
 def test_scanlines_cover_the_window_and_let_the_mouse_through(qtbot: Any) -> None:
